@@ -558,6 +558,58 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
         }
     }
 
+    /** A clip picture cut down to its ink: the empty (transparent or near-white) border around
+     *  the writing is removed, leaving `margin` px. The lasso area is often far bigger than what
+     *  was written, and the clip used to keep all of it. Writes a NEW file beside the original
+     *  (`<name>.t.png`; React Native caches pictures by path) and deletes the original. Resolves
+     *  {path, width, height}, or null when there's nothing to cut or the file can't be read. */
+    @ReactMethod
+    public void trimClip(String path, double margin, Promise promise) {
+        try {
+            File src = new File(path);
+            if (!src.exists()) { promise.resolve(null); return; }
+            Bitmap bm = android.graphics.BitmapFactory.decodeFile(path);
+            if (bm == null) { promise.resolve(null); return; }
+            int w = bm.getWidth(), h = bm.getHeight();
+            int[] px = new int[w * h];
+            bm.getPixels(px, 0, w, 0, 0, w, h);
+            int left = w, top = h, right = -1, bottom = -1;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int c = px[y * w + x];
+                    boolean empty = Color.alpha(c) < 24 || (Color.red(c) > 235 && Color.green(c) > 235 && Color.blue(c) > 235);
+                    if (empty) continue;
+                    if (x < left) left = x;
+                    if (x > right) right = x;
+                    if (y < top) top = y;
+                    if (y > bottom) bottom = y;
+                }
+            }
+            if (right < left || bottom < top) { promise.resolve(null); return; } // blank: leave it
+            int m = (int) Math.round(margin);
+            left = Math.max(0, left - m);
+            top = Math.max(0, top - m);
+            right = Math.min(w - 1, right + m);
+            bottom = Math.min(h - 1, bottom + m);
+            int cw = right - left + 1, ch = bottom - top + 1;
+            if (cw >= w - 2 && ch >= h - 2) { promise.resolve(null); return; } // already tight
+            Bitmap out = Bitmap.createBitmap(bm, left, top, cw, ch);
+            String outPath = path.replaceAll("\\.png$", "") + ".t.png";
+            try (java.io.FileOutputStream fo = new java.io.FileOutputStream(outPath, false)) {
+                out.compress(Bitmap.CompressFormat.PNG, 100, fo);
+            }
+            if (!outPath.equals(path)) src.delete();
+            WritableMap r = Arguments.createMap();
+            r.putString("path", outPath);
+            r.putInt("width", cw);
+            r.putInt("height", ch);
+            r.putInt("srcWidth", w); // the picture's width before the cut, to scale real sizes
+            promise.resolve(r);
+        } catch (Throwable e) {
+            promise.resolve(null);
+        }
+    }
+
     /** Copy src → dst (overwrites). Used to recreate a Picture element's backing PNG,
      *  which the note app deletes after save, before modifyElements repositions it. */
     @ReactMethod

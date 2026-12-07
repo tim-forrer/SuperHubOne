@@ -116,7 +116,8 @@ function metaLine(now: Date, bat: {level: number | null; charging: boolean} | nu
 }
 
 /** Minimal's clock: time, date, week and battery beside this month's calendar. On the Nomad
- *  everything is a little smaller so the calendar still fits. */
+ *  everything is a little smaller so the calendar still fits. Analog: a big dial with the date,
+ *  week and battery in a column beside it. */
 export function HomeClock({hour24, analog, nonce, font, bold, onDay, nomad}: {hour24: boolean; analog?: boolean; nonce: number; font?: string; bold?: boolean; onDay?: (d: Date) => void; nomad?: boolean}) {
   const {now, bat} = useNow(nonce);
   const ff = font ? {fontFamily: font} : null;
@@ -124,22 +125,39 @@ export function HomeClock({hour24, analog, nonce, font, bold, onDay, nomad}: {ho
   const z = nomad ? {m: 20, t: 104, lh: 112, d: 22, meta: 13, pv: 20, ph: 22, gap: 18, cell: 33} : {m: 26, t: 140, lh: 150, d: 27, meta: 15, pv: 24, ph: 28, gap: 22, cell: 40};
   return (
     <View style={{marginHorizontal: z.m, marginTop: 14, borderWidth: 1.5, borderColor: HAIR, borderRadius: 28, paddingVertical: z.pv, paddingHorizontal: z.ph, flexDirection: 'row', alignItems: 'center'}}>
-      <View style={{flex: 1}}>
-        {analog ? (
-          <View style={{marginTop: 4, marginBottom: 10}}>
-            <AnalogClock look="minimal" D={nomad ? 112 : 136} now={now} />
+      {analog ? (
+        // Analog: a big dial filling the card's height, the date, week and battery in a column beside it.
+        <View style={{flex: 1, flexDirection: 'row', alignItems: 'center'}}>
+          <AnalogClock look="minimal" D={nomad ? 186 : 230} now={now} />
+          <View style={{flex: 1, marginLeft: nomad ? 20 : 30}}>
+            <Text style={[{fontSize: nomad ? 24 : 34, fontWeight: '300', color: INK}, ff]} numberOfLines={1}>
+              {DAYS[now.getDay()]}
+            </Text>
+            <Text style={[{fontSize: nomad ? 24 : 34, fontWeight: '300', color: INK}, ff]} numberOfLines={1}>
+              {now.getDate()} {MONTHS[now.getMonth()]}
+            </Text>
+            {metaLine(now, bat)
+              .split('·')
+              .map(x => x.trim())
+              .map((part, i) => (
+                <Text key={i} style={[{fontSize: z.meta, color: GREY, marginTop: i === 0 ? 14 : 4, letterSpacing: 2}, ff]} numberOfLines={1}>
+                  {part.toUpperCase()}
+                </Text>
+              ))}
           </View>
-        ) : (
+        </View>
+      ) : (
+        <View style={{flex: 1}}>
           <Text style={[{fontSize: z.t, fontWeight: bold ? '600' : '200', color: INK, letterSpacing: bold ? -2 : -5, lineHeight: z.lh}, ff]} numberOfLines={1}>
             {time}
             {ampm ? <Text style={{fontSize: z.t / 4}}> {ampm}</Text> : null}
           </Text>
-        )}
-        <Text style={[{fontSize: z.d, fontWeight: '300', color: INK, marginTop: 2}, ff]} numberOfLines={1}>
-          {DAYS[now.getDay()]}, {now.getDate()} {MONTHS[now.getMonth()]}
-        </Text>
-        <Text style={[{fontSize: z.meta, color: GREY, marginTop: 10, letterSpacing: 2}, ff]} numberOfLines={1}>{metaLine(now, bat).toUpperCase()}</Text>
-      </View>
+          <Text style={[{fontSize: z.d, fontWeight: '300', color: INK, marginTop: 2}, ff]} numberOfLines={1}>
+            {DAYS[now.getDay()]}, {now.getDate()} {MONTHS[now.getMonth()]}
+          </Text>
+          <Text style={[{fontSize: z.meta, color: GREY, marginTop: 10, letterSpacing: 2}, ff]} numberOfLines={1}>{metaLine(now, bat).toUpperCase()}</Text>
+        </View>
+      )}
       <View style={{width: 1.5, alignSelf: 'stretch', backgroundColor: '#dddddd', marginHorizontal: z.gap}} />
       <MonthGrid now={now} font={font} onDay={onDay} cell={z.cell} />
     </View>
@@ -519,25 +537,33 @@ interface Card {
   onPress: () => void;
 }
 
-function CardGrid({cards, font, empty, s = 1}: {cards: Card[] | null; font?: string; empty: string; s?: number}) {
+/** Three across, and sized so three rows (nine cards) fit on the screen without scrolling,
+ *  on a Manta and a Nomad alike: `fitH` is the height the grid has (measured). */
+function CardGrid({cards, font, empty, s = 1, fitH}: {cards: Card[] | null; font?: string; empty: string; s?: number; fitH?: number}) {
   const ff = font ? {fontFamily: font} : null;
+  const [gridW, setGridW] = useState(0);
   if (cards === null) return <Text style={{color: GREY, fontSize: 17 * s, margin: 8}}>loading…</Text>;
   if (cards.length === 0) return <Text style={{color: GREY, fontSize: 17 * s, margin: 8}}>{empty}</Text>;
+  // card = 8 padding + cover + 7 + title line + sub line + 8 padding + 6 gap
+  const textH = 7 + Math.ceil(17 * s * 1.35) + Math.ceil(14 * s * 1.35);
+  const byWidth = gridW ? (gridW / 3 - 16) / 0.75 : 0;
+  const byHeight = fitH ? fitH / 3 - textH - 22 : 0;
+  const coverH = byWidth && byHeight ? Math.max(80, Math.min(byWidth, byHeight)) : 0;
   return (
-    <View style={{flexDirection: 'row', flexWrap: 'wrap'}}>
+    <View style={{flexDirection: 'row', flexWrap: 'wrap'}} onLayout={e => setGridW(e.nativeEvent.layout.width)}>
       {cards.map(c => (
-        <TouchableOpacity key={c.key} style={{width: '33.33%', padding: 8, marginBottom: 6}} onPress={c.onPress}>
-          <View style={{aspectRatio: 0.75, borderWidth: 1.5, borderColor: INK, borderRadius: 6, overflow: 'hidden', backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center'}}>
+        <TouchableOpacity key={c.key} style={{width: '33.33%', padding: 8, marginBottom: 6, alignItems: 'center'}} onPress={c.onPress}>
+          <View style={{...(coverH ? {height: coverH, width: coverH * 0.75} : {width: '100%'}), aspectRatio: 0.75, borderWidth: 1.5, borderColor: INK, borderRadius: 6, overflow: 'hidden', backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center'}}>
             {c.png ? (
               <Image source={{uri: 'file://' + c.png}} style={{width: '100%', height: '100%'}} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
             ) : (
               <Text style={{fontSize: 34, color: '#9a9a9a'}}>{isFolder(c.path) ? '▤' : /\.pdf$/i.test(c.path) ? 'PDF' : /\.epub$/i.test(c.path) ? 'EPUB' : '…'}</Text>
             )}
           </View>
-          <Text style={[{fontSize: 17 * s, fontWeight: '700', color: INK, marginTop: 7}, ff]} numberOfLines={2}>
+          <Text style={[{fontSize: 17 * s, fontWeight: '700', color: INK, marginTop: 7, alignSelf: 'stretch', textAlign: 'center'}, ff]} numberOfLines={1}>
             {c.title}
           </Text>
-          <Text style={[{fontSize: 14 * s, color: GREY}, ff]} numberOfLines={1}>
+          <Text style={[{fontSize: 14 * s, color: GREY, alignSelf: 'stretch', textAlign: 'center'}, ff]} numberOfLines={1}>
             {c.sub}
           </Text>
         </TouchableOpacity>
@@ -647,10 +673,14 @@ export function FavouritesPage({paths, nonce, font, s = 1}: {paths: string[]; no
   }, [nonce, tick, paths.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
   usePreviews(cards, setCards, () => alive.v);
   const n = cards?.length ?? 0;
+  const [pageH, setPageH] = useState(0);
+  const [headH, setHeadH] = useState(0);
   return (
-    <ScrollView style={{flex: 1}}>
-      <PageHeading title="♡ Favourites" sub={cards ? `${n} favourite${n === 1 ? '' : 's'} · tap one to open it · change them in ⚙ Configuration → Home screen` : 'loading…'} font={font} s={s} />
-      <CardGrid cards={cards} font={font} empty={err ? `Couldn't load favourites (${err}).` : 'No favourites yet. Add notes and folders in ⚙ Configuration → Home screen → Favourites.'} s={s} />
+    <ScrollView style={{flex: 1}} onLayout={e => setPageH(e.nativeEvent.layout.height)}>
+      <View onLayout={e => setHeadH(e.nativeEvent.layout.height + 22)}>
+        <PageHeading title="♡ Favourites" sub={cards ? `${n} favourite${n === 1 ? '' : 's'} · tap one to open it · change them in ⚙ Configuration → Home screen` : 'loading…'} font={font} s={s} />
+      </View>
+      <CardGrid cards={cards} font={font} fitH={pageH && headH ? pageH - headH : undefined} empty={err ? `Couldn't load favourites (${err}).` : 'No favourites yet. Add notes and folders in ⚙ Configuration → Home screen → Favourites.'} s={s} />
     </ScrollView>
   );
 }
@@ -665,6 +695,10 @@ export type {HomeConfig};
 // ---- Bookshelf: shelves of covers the user chooses ---------------------------
 const DOC_EXT = /\.(pdf|epub|doc|docx|txt|cbz|fb2|xps)$/i;
 const PER_SHELF = 5; // five covers fit across the page, so shelves don't scroll
+const SHELF_GAP = 50; // below a shelf: room for its hanging label
+const SHELF_TOP = 14; // above the tallest cover
+const PLANK = 18; // plank height as drawn (22, overlapping the covers by 4)
+const SHELF_TITLE = 90; // the "Bookshelf" heading with its margins
 
 export const SHELF_TITLES: Record<ShelfKind, string> = {
   notes: 'Recently opened notes',
@@ -683,17 +717,17 @@ interface Book {
 }
 
 
-function Cover({b, font, s}: {b: Book; font?: string; s: number}) {
+function Cover({b, font, s, k = 1}: {b: Book; font?: string; s: number; k?: number}) {
   const ff = font ? {fontFamily: font} : null;
-  const t = Math.min(s, 1.0);
+  const t = Math.min(s, 1.0) * k;
   if (isFolder(b.path) || DOC_EXT.test(b.path)) {
     const folder = isFolder(b.path);
     return (
-      <View style={{aspectRatio: 0.75, backgroundColor: folder ? '#5a5a5a' : '#3a3a3a', borderLeftWidth: 10, borderColor: '#1e1e1e', padding: 16, justifyContent: 'space-between'}}>
+      <View style={{aspectRatio: 0.75, backgroundColor: folder ? '#5a5a5a' : '#3a3a3a', borderLeftWidth: 10 * Math.min(1, k + 0.2), borderColor: '#1e1e1e', padding: 16 * k, justifyContent: 'space-between'}}>
         <Text style={[{fontSize: 22 * t, fontWeight: '600', color: '#ffffff', lineHeight: 28 * t}, ff]} numberOfLines={6}>
           {folder ? b.path.substring(b.path.lastIndexOf('/') + 1) : noteTitle(b.path)}
         </Text>
-        <Text style={{fontSize: 13, letterSpacing: 3, color: '#cccccc'}}>{folder ? 'FOLDER' : (b.path.match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toUpperCase()}</Text>
+        <Text style={{fontSize: 13 * Math.max(0.8, k), letterSpacing: 3 * k, color: '#cccccc'}}>{folder ? 'FOLDER' : (b.path.match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toUpperCase()}</Text>
       </View>
     );
   }
@@ -709,22 +743,25 @@ function Cover({b, font, s}: {b: Book; font?: string; s: number}) {
 }
 
 /** One shelf: covers standing on a dark plank, its name on a black label, scrolling sideways. */
-function Shelf({title, books, font, s}: {title: string; books: Book[] | null; font?: string; s: number}) {
+/** One shelf: covers standing on a dark plank, its name on a black label. `cw` is the cover
+ *  width and `lead` the space before the first cover, both worked out by RecentShelves so
+ *  the five slots sit centred and every shelf fits on the screen. */
+function Shelf({title, books, font, s, cw, lead, gap}: {title: string; books: Book[] | null; font?: string; s: number; cw: number; lead: number; gap: number}) {
   const ff = font ? {fontFamily: font} : null;
   return (
-    <View style={{marginBottom: 54}}>
-      <View style={{flexDirection: 'row', paddingHorizontal: 30, alignItems: 'flex-end', minHeight: 230}}>
+    <View style={{marginBottom: SHELF_GAP}}>
+      <View style={{flexDirection: 'row', paddingLeft: lead, alignItems: 'flex-end', minHeight: cw / 0.75 + SHELF_TOP}}>
         {books === null && <Text style={[{fontSize: 17 * s, color: GREY, marginBottom: 20}, ff]}>loading…</Text>}
         {books?.length === 0 && <Text style={[{fontSize: 17 * s, color: GREY, marginBottom: 20}, ff]}>Nothing here yet.</Text>}
         {books?.map(b => (
-          <TouchableOpacity key={b.key} onPress={() => (isFolder(b.path) ? openFolder(b.path) : openFile(b.path, b.openPage))} style={{width: '17.6%', marginRight: '3%'}}>
-            <Cover b={b} font={font} s={s} />
+          <TouchableOpacity key={b.key} onPress={() => (isFolder(b.path) ? openFolder(b.path) : openFile(b.path, b.openPage))} style={{width: cw, marginRight: gap}}>
+            <Cover b={b} font={font} s={s} k={Math.min(1, cw / 158)} />
             <View style={{position: 'absolute', right: -4, top: 4, bottom: -4, width: 4, backgroundColor: '#bdbdbd'}} />
           </TouchableOpacity>
         ))}
       </View>
       <View style={{height: 22, backgroundColor: '#5a5a5a', borderBottomWidth: 6, borderColor: '#3a3a3a', marginTop: -4}} />
-      <View style={{position: 'absolute', left: 44, bottom: -28, backgroundColor: '#111111', paddingVertical: 5, paddingHorizontal: 16}}>
+      <View style={{position: 'absolute', left: Math.max(14, lead + 14), bottom: -28, backgroundColor: '#111111', paddingVertical: 5, paddingHorizontal: 16}}>
         <Text style={[{fontSize: 17 * Math.min(s, 1.3), color: '#ffffff', letterSpacing: 1}, ff]}>{title}</Text>
       </View>
     </View>
@@ -791,11 +828,20 @@ export function RecentShelves({shelves, favPaths, starFolders, nonce, font, s = 
     };
   }, [nonce, tick, shelves.join('|'), favPaths.join('|'), starFolders.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
   const ff = font ? {fontFamily: font} : null;
+  // Size the covers to the screen: as wide as five across allows, but no taller than lets every
+  // shelf fit without scrolling (on a Nomad the third shelf used to sit below the screen).
+  const [box, setBox] = useState<{w: number; h: number} | null>(null);
+  const n = Math.max(1, shelves.length);
+  const byWidth = box ? (box.w - 60) / (5 + 4 * 0.17) : 0;
+  const byHeight = box ? ((box.h - SHELF_TITLE - 20) / n - SHELF_GAP - PLANK - SHELF_TOP) * 0.75 : 0;
+  const cw = box ? Math.max(60, Math.min(byWidth, byHeight)) : 0;
+  const gap = cw * 0.17;
+  const lead = box ? (box.w - (5 * cw + 4 * gap)) / 2 : 30;
   return (
-    <ScrollView style={{flex: 1, backgroundColor: '#ffffff'}} contentContainerStyle={{paddingTop: 16, paddingBottom: 60}}>
-      <Text style={[{fontSize: 34, fontWeight: '300', color: INK, marginLeft: 30, marginBottom: 26}, ff]}>Bookshelf</Text>
-      {shelves.map((k, i) => (
-        <Shelf key={i} title={SHELF_TITLES[k]} books={books[i] ?? null} font={font} s={s} />
+    <ScrollView style={{flex: 1, backgroundColor: '#ffffff'}} contentContainerStyle={{paddingTop: 16, paddingBottom: 20}} onLayout={e => setBox({w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height})}>
+      <Text style={[{fontSize: 34, fontWeight: '300', color: INK, marginLeft: Math.max(16, lead), marginBottom: 26}, ff]}>Bookshelf</Text>
+      {box !== null && shelves.map((k, i) => (
+        <Shelf key={i} title={SHELF_TITLES[k]} books={books[i] ?? null} font={font} s={s} cw={cw} lead={lead} gap={gap} />
       ))}
     </ScrollView>
   );

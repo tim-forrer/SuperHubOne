@@ -71,6 +71,24 @@ async function elementBox(el: any): Promise<Box | null> {
   return null;
 }
 
+/** The pixel box around the ink of these elements (the writing itself, not the lasso
+ *  outline around it), or null when no element gives a box. */
+export async function inkBox(els: any[]): Promise<{left: number; top: number; right: number; bottom: number} | null> {
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  for (const el of els) {
+    const b = await elementBox(el);
+    if (!b) continue;
+    x1 = Math.min(x1, b.x1);
+    y1 = Math.min(y1, b.y1);
+    x2 = Math.max(x2, b.x2);
+    y2 = Math.max(y2, b.y2);
+  }
+  return isFinite(x1) && x2 > x1 && y2 > y1 ? {left: x1, top: y1, right: x2, bottom: y2} : null;
+}
+
 function cleanLabel(s: string): string {
   const t = (s || '').replace(/\s+/g, ' ').trim();
   if (!t) return '';

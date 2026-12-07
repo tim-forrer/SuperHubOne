@@ -23,8 +23,10 @@ export interface Clip {
   sourcePage: number; // RAW firmware page (from getCurrentPageNum), round-tripped to openFile
   sourcePageId?: string; // stable .note PAGEID of that page, so the backlink follows it across reorder/move (absent on clips captured before this, or when unreadable)
   text?: string; // OCR text (when captured in 'ocr' mode); pasted as an editable text box. Absent = handwriting clip (image). Empty OCR falls back to the image.
-  w?: number; // clip pixel size: the dashboard renders at natural size, never upscaled
+  w?: number; // clip size in notebook pixels: the dashboard shows it at the size it has on the note
   h?: number;
+  /** Screen pixels per notebook pixel at capture (a Manta notebook on a Nomad: 1404/1920). */
+  scale?: number;
   labels: string[];
   kind: ClipKind;
   /** Only meaningful when kind === 'todo': false = open, true = ticked off. */
@@ -38,6 +40,8 @@ export interface Clip {
    *  where to look for a hand-drawn tick. */
   boxRect?: {left: number; top: number; right: number; bottom: number};
   createdAt: number;
+  /** Picture already cut down to its ink (clips made before 1.2.5 are trimmed once, on load). */
+  trimmed?: boolean;
 }
 
 let mem: Clip[] | null = null;
@@ -92,7 +96,38 @@ async function deleteFiles(id: string): Promise<void> {
 }
 
 export async function listClips(): Promise<Clip[]> {
+  await trimOldClips();
   return (await load()).slice().sort((a, b) => b.createdAt - a.createdAt); // newest first
+}
+
+/** Clips made before 1.2.5 kept the whole lassoed area, often mostly empty paper: cut
+ *  each picture down to its ink once (a text clip shows text, so it's left alone). */
+let trimming: Promise<void> | null = null;
+function trimOldClips(): Promise<void> {
+  if (!trimming)
+    trimming = (async () => {
+      const arr = await load();
+      let changed = false;
+      for (const c of arr) {
+        if (c.trimmed) continue;
+        try {
+          const t = await DashboardNative.trimClip?.(c.png, 14);
+          if (t && t.path) {
+            c.png = t.path;
+            // c.w is the clip's size on the page; the picture may be smaller (capped at 640 px)
+            const k = c.w && t.srcWidth ? c.w / t.srcWidth : 1;
+            c.w = Math.round(t.width * k);
+            c.h = Math.round(t.height * k);
+          }
+        } catch {
+          /* leave it as it was */
+        }
+        c.trimmed = true;
+        changed = true;
+      }
+      if (changed) await persist();
+    })().finally(() => (trimming = null));
+  return trimming;
 }
 
 /** Add a clip; prune the oldest beyond MAX_CLIPS (and their files). Used by the

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.5 (8 December 2026)
+
+- **Bookshelf fits the screen.** On a Nomad the third shelf sat below the bottom of the screen and the covers weren't centred. The covers are now sized to the screen, so every shelf fits without scrolling on a Nomad and a Manta alike, and the five places on each shelf sit centred.
+- **A slimmer to-do mark.** A to-do made with the lasso used to draw a grey frame around Supernote's selection box, which leaves a wide margin around the words, so on small handwriting (especially on a Nomad) it took a lot of the page. The writing is now simply underlined, with the tick-box and its number beside it, sized to the ink itself. To-dos made before keep their frame and work as before.
+- **Clips and to-dos at their real size.** The Note Clips and To-do pages showed each capture about twice as big as it is on the note (more on a Nomad), so a few took the whole page. They now appear at the size they have on the note, and each picture is cut down to the writing with a small margin (the saved picture used to carry a lot of empty paper, mostly above and below). Clips and to-dos you already have are trimmed once, the first time the page opens.
+- **A bigger analog clock in Minimal.** The dial now fills the height of the clock card, with the day, date, week and battery in a column beside it. Digital Minimal and the other looks are unchanged.
+- **Nine favourites at a glance.** The Favourites page now sizes its cards so three rows of three fit on the screen without scrolling, on a Nomad too. Names fit on one line under each card.
+
+This version keeps the lighter battery use from 1.2.4, which comes from [SuperDashboard](https://github.com/AgP42/SuperDashboard) 2.4.7 by AgP42, who found the cause and wrote the fix. Thank you again!
+
 ## 1.2.4 (8 December 2026)
 
 - **Lighter on the battery.** Opening SuperHubOne used to read the folders of your Supernote again for each thing that needed them: Recent, Starred pages, Keywords, the search list and note headings each did their own pass, sometimes several times per open. Now each folder is read once and shared by all of them for a few minutes, so opening SuperHubOne again soon after costs almost nothing. The folder of the file you have open, and those of files you opened recently, are always read fresh, so a note you just changed still shows at once. **↻** reads everything fresh.

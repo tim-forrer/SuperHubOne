@@ -4,7 +4,7 @@
  * the list bodies are shared. Stars & keywords use a per-session cache.
  */
 import React, {useContext, useEffect, useMemo, useRef, useState} from 'react';
-import {DeviceEventEmitter, Image, Modal, NativeModules, StyleSheet, Text, TextInput, ToastAndroid, TouchableOpacity, View} from 'react-native';
+import {DeviceEventEmitter, Image, Modal, NativeModules, PixelRatio, StyleSheet, Text, TextInput, ToastAndroid, TouchableOpacity, View} from 'react-native';
 
 import {blockHeightPx, KeywordDisplay, RECENT_DEFAULT, ScanSettings, Theme, Zone, ZONE_ICONS} from './config';
 import {openFile, openFileAtPage, openFolder, launchApp} from './open';
@@ -979,11 +979,14 @@ function ClipCard({c, ff, textMode, repaint, showNote, collapsed, onToggleCollap
               reorder AND a move to another note; self-heals the stored source). */}
           <TouchableOpacity onPress={openSource} activeOpacity={0.7}>
             {showImage && (
-              <View style={{position: 'relative'}}>
+              /* The width cap sits on this wrapper: on the Image itself Yoga
+                 takes the height from the uncapped 100% width, so a wide clip
+                 got a frame as tall as a full-width picture. */
+              <View style={{position: 'relative', width: '100%', maxWidth: c.w ? (c.w * (c.scale ?? 1)) / PixelRatio.get() : 240}}>
                 <Image
                   key={'clipimg-' + repaint}
                   source={{uri: 'file://' + c.png}}
-                  style={{width: '100%', maxWidth: c.w || 480, aspectRatio: c.w && c.h ? c.w / c.h : 1.6, borderWidth: 1, borderColor: '#000000', borderRadius: 6, backgroundColor: '#ffffff'}}
+                  style={{width: '100%', aspectRatio: c.w && c.h ? c.w / c.h : 1.6, borderWidth: 1, borderColor: '#000000', borderRadius: 6, backgroundColor: '#ffffff'}}
                   resizeMode="contain"
                 />
                 {/* Handwriting can't be "line-through", so a done to-do gets a

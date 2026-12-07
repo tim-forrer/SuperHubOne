@@ -8,13 +8,13 @@ import {AppRegistry, AppState, DeviceEventEmitter, Image, NativeModules, ToastAn
 import App from './App';
 import {name as appName} from './app.json';
 
-import {PluginManager, PluginCommAPI, PluginNoteAPI, PluginDocAPI} from 'sn-plugin-lib';
+import {PluginManager, PluginCommAPI, PluginNoteAPI, PluginDocAPI, PluginFileAPI} from 'sn-plugin-lib';
 import {setRoute} from './src/route';
 import {showBubbleFromConfig} from './src/bubble';
 import {hasSavedConfig, loadConfig} from './src/config';
 import {ensureFilePermissions} from './src/permissions';
 import {addClip, clipId, nextMarkNum, updateClipText} from './src/clips';
-import {detectUnderlineLabels} from './src/underline';
+import {detectUnderlineLabels, inkBox} from './src/underline';
 import {pageIdAt} from './src/notepage';
 import {cacheDir} from './src/paths';
 import {DIGITAL_FONT, DSEG7_BOLD_B64} from './src/fonts/dseg7';
@@ -199,6 +199,8 @@ function unwrapR(r) {
 }
 
 /** Fit a size within `max` on its longest edge (keeps aspect). */
+const CLIP_MARGIN = 14; // px of paper kept around a clip's ink
+
 function capSize(sz, max) {
   const m = Math.max(sz.width, sz.height);
   if (m <= max) return {width: Math.round(sz.width), height: Math.round(sz.height)};
@@ -243,9 +245,10 @@ async function drawGeoLine(penColor, x1, y1, x2, y2, penWidth) {
  * Returns the uuid of the last geometry inserted (read straight back), which is a
  * stable handle on the mark even after the user moves it — position is not.
  */
-async function drawClipFrame(rect, style, kind, markNum) {
+async function drawClipFrame(rect, style, kind, markNum, ink, pageW) {
   if (!rect) return null;
   const outerColor = FRAME_PEN[style]; // undefined when style === 'off'
+  if (kind === 'todo') return drawTodoMark(rect, outerColor, markNum, ink, pageW);
   try {
     // Outer rectangle around the captured area, only when a frame style is set.
     if (outerColor != null) await drawGeoBox(outerColor, rect.left, rect.top, rect.right, rect.bottom);
@@ -292,6 +295,60 @@ async function drawClipFrame(rect, style, kind, markNum) {
     return box;
   } catch (e) {
     blog(`[clip] drawFrame failed: ${e && e.message}`);
+    return null;
+  }
+}
+
+/** A to-do's mark on the note: a line under the writing, with the tick-box and its "#N"
+ *  beside the writing. It used to be a frame along Supernote's selection box, which adds
+ *  its own wide margin and on small handwriting took far more of the page than the words.
+ *  Sized from the ink itself (`ink`), falling back to the selection rect when the ink can't
+ *  be measured. "#N" sits right of its tick-box at the same height, exactly as before:
+ *  todomark.ts finds the box as the square nearest the label, so the pair stays together
+ *  (left of the writing when there's room, else after the end of the line). */
+async function drawTodoMark(rect, outerColor, markNum, ink, pageW) {
+  const penColor = outerColor != null ? outerColor : FRAME_PEN.grey;
+  const r = ink || rect;
+  const side = TODO_BOX_SIDE;
+  const m = 4;
+  const fs = 28;
+  const h = Math.round(fs * (5 / 3));
+  const w = 40 + 18 * String(markNum).length; // "#N" text box, snug
+  const pair = side + 10 + w; // tick-box, gap, label
+  try {
+    const lineY = Math.round(r.bottom + 10);
+    await drawGeoLine(penColor, r.left, lineY, r.right, lineY, 200);
+    const before = r.left - 12 - pair >= m + 60; // room left of the writing (clear of the edge)
+    const pairLeft = before ? r.left - 12 - pair : Math.min(r.right + 16, (pageW || Infinity) - pair - m);
+    const cy = Math.max(side / 2 + m, (r.top + r.bottom) / 2);
+    const box = {left: pairLeft, top: cy - side / 2, right: pairLeft + side, bottom: cy + side / 2};
+    await drawGeoBox(penColor, box.left, box.top, box.right, box.bottom);
+    const off = 4; // heavier right+bottom edge = a "raised button" not drawn by hand
+    await drawGeoLine(penColor, box.right + off, box.top + off, box.right + off, box.bottom + off, 600);
+    await drawGeoLine(penColor, box.left + off, box.bottom + off, box.right + off, box.bottom + off, 600);
+    const left = Math.round(box.right + 10);
+    const top = Math.max(m, Math.round(cy - h / 2));
+    try {
+      const res = await PluginNoteAPI.insertText({
+        textContentFull: `#${markNum}`,
+        textRect: {left, top, right: left + w, bottom: top + h},
+        fontSize: fs,
+        textAlign: 0,
+        textFrameWidthType: 0,
+        textFrameStyle: 0,
+        textEditable: 0,
+      });
+      if (!(res && res.success)) {
+        blog(`[clip] mark label insert not ok`);
+        return null;
+      }
+    } catch (e) {
+      blog(`[clip] mark label failed: ${e && e.message}`);
+      return null;
+    }
+    return box;
+  } catch (e) {
+    blog(`[clip] drawTodoMark failed: ${e && e.message}`);
     return null;
   }
 }
@@ -448,13 +505,32 @@ async function handleLassoToClip(kind) {
       return;
     }
     let size = {width: 480, height: 320};
+    let realSize = null; // the clip's size on the page (the picture itself is capped at 640 px)
     try {
       const sz = unwrapR(await PluginCommAPI.getStickerSize(stickerPath));
-      if (sz && sz.width) size = capSize(sz, 640);
+      if (sz && sz.width) {
+        size = capSize(sz, 640);
+        realSize = {width: Math.round(sz.width), height: Math.round(sz.height)};
+      }
     } catch (e) {
       blog(`[clip] getStickerSize: ${e && e.message}`);
     }
     await PluginCommAPI.generateStickerThumbnail(stickerPath, pngPath, size);
+    // The lasso area is usually far bigger than the writing: keep only the ink plus a
+    // small margin, so a clip takes the room its writing needs (and nothing more).
+    let clipPng = pngPath;
+    try {
+      const t = await DashboardNative.trimClip(pngPath, CLIP_MARGIN);
+      if (t && t.path) {
+        clipPng = t.path;
+        // the picture is capped at 640 px; the clip's real size on the page shrinks by the same cut
+        const k = realSize && t.srcWidth ? realSize.width / t.srcWidth : 1;
+        if (realSize) realSize = {width: Math.round(t.width * k), height: Math.round(t.height * k)};
+        size = {width: t.width, height: t.height};
+      }
+    } catch (e) {
+      blog(`[clip] trim: ${e && e.message}`);
+    }
     // KEEP the .sticker alongside the PNG: the PNG is the dashboard thumbnail, but
     // pasting the vector sticker (insertSticker) gives native ink. (Historically we
     // pruned it because insertSticker squashed on move; re-testing that on current
@@ -466,10 +542,40 @@ async function handleLassoToClip(kind) {
     // touches the page: both clips and to-dos are dashboard-only, no on-page mark.
     let markNum;
     let boxRect = null;
+    // The notebook's own page size: a notebook made on another model (a Manta notebook on a
+    // Nomad) is drawn scaled to this screen, and both the to-do mark and the clip's size
+    // on the dashboard need to know by how much.
+    let noteSize = null;
+    try {
+      noteSize = isNote ? unwrapR(await PluginFileAPI.getPageSize(path, page)) : null;
+    } catch {}
+    const noteW = (noteSize && noteSize.width) || (ps && ps.width);
     if (isNote) {
       const frameStyle = kind === 'todo' && frame === 'off' ? 'grey' : frame;
       markNum = kind === 'todo' && rect ? await nextMarkNum() : undefined;
-      boxRect = rect && (kind === 'todo' || frame !== 'off') ? await drawClipFrame(rect, frameStyle, kind, markNum) : null;
+      // The writing's own box, for a to-do's underline. Elements report SCREEN pixels, but
+      // marks are drawn in the NOTEBOOK's page space (as getLassoRect reports): they differ
+      // when a notebook made on one model is open on another (a Manta notebook on a Nomad
+      // is shown at 1404/1920), so scale. Anything that doesn't land inside the selection
+      // box is distrusted and the selection box is used, as before.
+      let ink = null;
+      if (kind === 'todo' && rect) {
+        try {
+          const raw = await inkBox(els);
+          const size = noteSize;
+          const k = size && size.width && ps && ps.width ? size.width / ps.width : 1;
+          if (raw) {
+            const b = {left: raw.left * k, top: raw.top * k, right: raw.right * k, bottom: raw.bottom * k};
+            const tol = 8;
+            const inside = b.left >= rect.left - tol && b.top >= rect.top - tol && b.right <= rect.right + tol && b.bottom <= rect.bottom + tol;
+            if (inside) ink = b;
+            else blog(`[clip] ink box outside the selection (k=${k.toFixed(3)}): using the selection box`);
+          }
+        } catch (e) {
+          blog(`[clip] inkBox: ${e && e.message}`);
+        }
+      }
+      boxRect = rect && (kind === 'todo' || frame !== 'off') ? await drawClipFrame(rect, frameStyle, kind, markNum, ink, noteW) : null;
     }
     // If the mark couldn't be drawn (e.g. label insert failed), don't persist a
     // dangling markNum with no handle on the page.
@@ -486,12 +592,16 @@ async function handleLassoToClip(kind) {
     // optional OCR (below) fills the text in a moment later.
     await addClip({
       id,
-      png: pngPath,
+      png: clipPng,
+      trimmed: true,
       sourcePath: path,
       sourcePage: page,
       sourcePageId: sourcePageId || undefined,
-      w: size.width,
-      h: size.height,
+      w: (realSize || size).width,
+      h: (realSize || size).height,
+      // screen pixels per notebook pixel, so the dashboard can show the clip at the size it
+      // has on the screen when the note is open (1 unless the notebook is another model's)
+      scale: noteW && ps && ps.width ? ps.width / noteW : 1,
       labels: autoLabels,
       kind,
       ...(kind === 'todo' ? {done: false} : {}),
