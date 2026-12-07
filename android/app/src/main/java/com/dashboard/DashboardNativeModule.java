@@ -60,7 +60,13 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
     private int startX, startY;
     private float startRawX, startRawY;
     private boolean dragging;
-    private static final String BUBBLE_TAG = "DASHBOARD_BUBBLE";
+    // The bubble's own tag. clearTaggedBubbles() removes every view with it in the
+    // PluginHost process, which all plugins share: with SuperDashboard's tag
+    // ("DASHBOARD_BUBBLE", used here before), each plugin removed the other's house.
+    private static final String BUBBLE_TAG = "SUPERHUBONE_BUBBLE";
+    private static final String LEGACY_BUBBLE_TAG = "DASHBOARD_BUBBLE";
+    private static final String TAG_PREFS = "superhubone";
+    private static final String PREF_LEGACY_SWEPT = "legacyBubbleSwept";
 
     public DashboardNativeModule(ReactApplicationContext ctx) {
         super(ctx);
@@ -1180,6 +1186,16 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
     @SuppressWarnings("unchecked")
     private int clearTaggedBubbles() {
         int removed = 0;
+        // Once, on the first run after the tag change: also remove a house still
+        // carrying the old tag (left by the previous version until a restart). It can
+        // be SuperDashboard's too; that one comes back the next time SuperDashboard
+        // shows its bubble.
+        boolean sweepLegacy = false;
+        try {
+            sweepLegacy = !getReactApplicationContext().getSharedPreferences(TAG_PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(PREF_LEGACY_SWEPT, false);
+        } catch (Exception ignored) {
+        }
         try {
             Class<?> wmg = Class.forName("android.view.WindowManagerGlobal");
             Object inst = wmg.getMethod("getInstance").invoke(null);
@@ -1189,9 +1205,13 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
             WindowManager w = (WindowManager) getReactApplicationContext()
                     .getSystemService(Context.WINDOW_SERVICE);
             for (View v : new java.util.ArrayList<>(views)) {
-                if (v != null && BUBBLE_TAG.equals(v.getTag())) {
+                if (v != null && (BUBBLE_TAG.equals(v.getTag()) || (sweepLegacy && LEGACY_BUBBLE_TAG.equals(v.getTag())))) {
                     try { w.removeViewImmediate(v); removed++; } catch (Exception ignored) {}
                 }
+            }
+            if (sweepLegacy) {
+                getReactApplicationContext().getSharedPreferences(TAG_PREFS, Context.MODE_PRIVATE)
+                        .edit().putBoolean(PREF_LEGACY_SWEPT, true).apply();
             }
         } catch (Throwable ignored) {
             // Reflection unavailable → fall back to the tracked reference only.
