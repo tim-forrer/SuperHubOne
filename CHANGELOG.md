@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.3 (7 December 2026)
+
+- **The floating house remembers its place.** After a restart it used to jump back to the top-right corner; it now comes back where you last dragged it.
+- **Fixed: the floating house in landscape.** With the tablet turned, the house couldn't be dragged further right than about three quarters of the way across. It now goes anywhere on the screen, and on turning the tablet it is pulled back on screen if it would be off the edge.
+- **Works beside SuperDashboard.** SuperHubOne and SuperDashboard each used to remove the other's floating house, so with both installed one kept disappearing. Each now keeps its own.
+- **Fixed: a log file with logging off.** With Settings → Diagnostics → Debug log off, a log file could still be written when the plugin started, in MyStyle/Plugins/SuperHubOne. Nothing is written now until you turn the log on.
+- **No note names in the log.** A notebook that couldn't be read used to be named in the debug log (once per notebook); the log now notes only that a read failed, once.
+
 ## 1.2.2 (5 December 2026)
 
 - **Fixed: files that wouldn't open.** With no notebook or document open behind SuperHubOne (opened over the home screen, Settings or another app), tapping a recent file, a button or a search result could do nothing at all until the tablet was restarted. SuperHubOne now opens the file another way when that happens. Likewise, tapping the file that was last open while another app (the file manager, for instance) was in front now brings it forward instead of doing nothing.
