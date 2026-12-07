@@ -14,6 +14,7 @@ import {HubSettings} from './src/hubsettings';
 import {NewNoteScreen} from './src/newnote';
 import type {DockItem} from './src/config';
 import {autoRefreshTitles} from './src/notetoc';
+import {forgetListings, invalidateHotDirs} from './src/scanner';
 import {timed} from './src/perf';
 import {blockMatches, CONTROLS, Dock, FavouritesPage, HomeClock, openToday, PencilClock, RecentShelves, RecentStrip, StarredPages} from './src/home';
 import {ConsoleHome} from './src/console';
@@ -38,6 +39,13 @@ function fontFamilyFor(path: string): string {
   let h = 0;
   for (let i = 0; i < path.length; i++) h = (h * 31 + path.charCodeAt(i)) | 0;
   return 'udf' + (h >>> 0).toString(36);
+}
+
+/** An EXPANDED block that reads the shared title database (Contents, or Search
+ *  with headings): only these make the open refresh it. A collapsed block isn't
+ *  mounted (zones.tsx), so it would pay for an OCR pass nobody sees. */
+function needsTitles(z: DashboardConfig['zones'][number]): boolean {
+  return !z.collapsed && (z.type === 'toc' || (z.type === 'search' && !!(z as any).searchTitles));
 }
 
 function App(): React.JSX.Element {
@@ -88,10 +96,21 @@ function DashboardScreen(): React.JSX.Element {
   // whether the view is really on screen), so a failed showPluginView can't hide
   // the bubble on a stale layout read anymore.
   const autoRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const aliveRef = useRef(true);
+  // Deferred so it never blocks the open (or the expand that triggered it).
+  const scheduleTitleRefresh = () => {
+    if (autoRefreshTimer.current) clearTimeout(autoRefreshTimer.current); // never stack timers across re-entries
+    autoRefreshTimer.current = setTimeout(() => {
+      if (aliveRef.current) void timed('toc:autoRefresh', autoRefreshTitles, r => `${r.done}/${r.modified} read`).catch(() => {});
+    }, 1800);
+  };
   useEffect(() => {
     let alive = true;
+    aliveRef.current = true;
     const enter = () => {
-      loadConfig().then(async c => {
+      // Re-list the folders most likely edited since the last walk BEFORE anything
+      // reads the device (the shared listing cache serves the rest: dirlist.ts).
+      Promise.all([loadConfig(), invalidateHotDirs().catch(() => {})]).then(async ([c]) => {
         if (!alive) return;
         // First open: choose a look before anything else.
         if (!c.home.setupDone) {
@@ -113,15 +132,9 @@ function DashboardScreen(): React.JSX.Element {
         setNewNote(null);
         setNonce(n => n + 1);
         // Keep the shared title cache fresh for Search even when no Contents block
-        // is shown: re-read notes modified since the last watermark. Deferred so it
-        // never blocks the open; runs only when something actually needs titles.
-        const needsTitles = c.zones.some(z => z.type === 'toc' || (z.type === 'search' && (z as any).searchTitles));
-        if (needsTitles) {
-          if (autoRefreshTimer.current) clearTimeout(autoRefreshTimer.current); // never stack timers across re-entries
-          autoRefreshTimer.current = setTimeout(() => {
-            if (alive) void timed('toc:autoRefresh', autoRefreshTitles, r => `${r.done}/${r.modified} read`).catch(() => {});
-          }, 1800);
-        }
+        // is shown: re-read notes modified since the last watermark. Runs only when
+        // an expanded block actually needs titles.
+        if (c.zones.some(needsTitles)) scheduleTitleRefresh();
       });
     };
     enter();
@@ -130,6 +143,7 @@ function DashboardScreen(): React.JSX.Element {
     });
     return () => {
       alive = false;
+      aliveRef.current = false;
       sub.remove();
       if (autoRefreshTimer.current) clearTimeout(autoRefreshTimer.current);
     };
@@ -148,8 +162,9 @@ function DashboardScreen(): React.JSX.Element {
     () =>
       cfg
         ? {
-            stars: cfg.zones.some(z => z.type === 'stars'),
-            keywords: cfg.zones.some(z => z.type === 'keywords'),
+            // Expanded blocks only: a collapsed one doesn't need its half of the pass.
+            stars: cfg.zones.some(z => z.type === 'stars' && !z.collapsed),
+            keywords: cfg.zones.some(z => z.type === 'keywords' && !z.collapsed),
           }
         : undefined,
     [cfg],
@@ -164,6 +179,9 @@ function DashboardScreen(): React.JSX.Element {
     const next = {...cfg, zones: cfg.zones.map((z, k) => (k === i ? {...z, collapsed: !z.collapsed} : z))};
     setCfg(next);
     saveConfig(next);
+    // Expanding a block that reads the title database: refresh it now, as an open
+    // would have (it was skipped while the block was collapsed).
+    if (needsTitles(next.zones[i])) scheduleTitleRefresh();
   };
   // One block. In 'fixed' mode a non-spacer, non-collapsed block gets a set height
   // and scrolls inside; otherwise it takes its natural height.

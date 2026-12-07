@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.4 (8 December 2026)
+
+- **Lighter on the battery.** Opening SuperHubOne used to read the folders of your Supernote again for each thing that needed them: Recent, Starred pages, Keywords, the search list and note headings each did their own pass, sometimes several times per open. Now each folder is read once and shared by all of them for a few minutes, so opening SuperHubOne again soon after costs almost nothing. The folder of the file you have open, and those of files you opened recently, are always read fresh, so a note you just changed still shows at once. **↻** reads everything fresh.
+- **Nothing keeps running after you close it.** The background reading of note headings now stops as soon as SuperHubOne is folded away, and carries on where it left off at the next open.
+- **Clips with handwriting recognition no longer reload everything.** Adding one used to start a full refresh in the background; now only the clip lists update.
+- The Search page (names, keywords and headings) refreshes its list of files every 15 minutes (was 5); **↻** updates it at once.
+
+All of this comes from [SuperDashboard](https://github.com/AgP42/SuperDashboard) 2.4.7 by AgP42, who found the cause and wrote the fix. Thank you!
+
 ## 1.2.3 (7 December 2026)
 
 - **The floating house remembers its place.** After a restart it used to jump back to the top-right corner; it now comes back where you last dragged it.

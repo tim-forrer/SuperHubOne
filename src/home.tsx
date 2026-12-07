@@ -11,7 +11,7 @@ import {AnalogClock} from './analog';
 import {DockItem, HomeConfig} from './config';
 import {readRecent} from './recent';
 import {createDoc, createNote, openFile, openFolder, launchApp} from './open';
-import {noteTitle, recentModifiedFiles, scanStars} from './scanner';
+import {forgetListings, noteTitle, recentModifiedFiles, scanStars} from './scanner';
 import {cacheDir} from './paths';
 import {setRoute} from './route';
 import {leavePlugin} from './bubble';
@@ -92,7 +92,10 @@ export function monthCells(now: Date): {d: number; row: number; col: number}[] {
 /** What the cog, ↻ and ⌄ buttons do, the same in every look. */
 export const CONTROLS = {
   gear: () => setRoute('config'),
-  refresh: () => DeviceEventEmitter.emit('dashboard_refresh_all'),
+  refresh: () => {
+    forgetListings(); // once for every page: they then share one fresh walk
+    DeviceEventEmitter.emit('dashboard_refresh_all');
+  },
   fold: () => leavePlugin(),
 };
 
