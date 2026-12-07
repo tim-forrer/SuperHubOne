@@ -263,6 +263,9 @@ function okOrThrow(res: any, what: string): void {
   }
 }
 
+/** Set once a star-file read failure has been logged in the current scan. */
+let starReadFailLogged = false;
+
 async function scanFileStars(path: string, mode: LineMode, mtime: number): Promise<StarPage[]> {
   // Read the stars straight from the file (works with the Notes app closed);
   // fall back to the SDK only if the file can't be parsed.
@@ -272,7 +275,12 @@ async function scanFileStars(path: string, mode: LineMode, mtime: number): Promi
     if (pages.length && mode !== 'off') await addLinePreview(path, pages, mode, mtime);
     return pages;
   } catch (e: any) {
-    DashboardNative?.appendLog?.(`[stars] file read failed for ${path}: ${e?.message}; using the SDK`).catch(() => {});
+    // The error code only, once per scan: the native message names the file
+    // (e.g. FileNotFoundException), and a note's path must never reach the log.
+    if (!starReadFailLogged) {
+      starReadFailLogged = true;
+      DashboardNative?.appendLog?.(`[stars] file read failed (${String(e?.code ?? 'error')}), using the SDK`).catch(() => {});
+    }
   }
   const raw = await PluginFileAPI.searchFiveStars(path);
   okOrThrow(raw, 'searchFiveStars');
@@ -340,6 +348,7 @@ async function ensureScanned(
   const cache = await loadCache();
   const mode: LineMode = need.lineMode ?? 'off';
   let lastEmit = Date.now();
+  starReadFailLogged = false;
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     let e = cache.get(f.path);

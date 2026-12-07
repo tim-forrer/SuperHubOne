@@ -369,7 +369,7 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
                 }
             }
         } catch (Throwable e) {
-            android.util.Log.w("SuperDashboard", "storageVolumes failed", e);
+            android.util.Log.w(LOG_TAG, "storageVolumes failed", e);
         }
         try {
             File[] dirs = ctx.getExternalFilesDirs(null);
@@ -383,7 +383,7 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
                 }
             }
         } catch (Throwable e) {
-            android.util.Log.w("SuperDashboard", "externalFilesDirs failed", e);
+            android.util.Log.w(LOG_TAG, "externalFilesDirs failed", e);
         }
         WritableArray out = Arguments.createArray();
         for (String r : roots) out.pushString(r);
@@ -415,7 +415,7 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
                 }
                 done = tmp.renameTo(f);
             } catch (Exception e) {
-                android.util.Log.w("SuperDashboard", "writeFile tmp+rename failed for " + path, e);
+                android.util.Log.w(LOG_TAG, "writeFile tmp+rename failed for " + path, e);
             }
             if (!done) {
                 try (java.io.FileWriter w = new java.io.FileWriter(f, false)) {
@@ -750,18 +750,46 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
     // Settings → Diagnostics → Debug log. Off = logcat only, no file. Static so
     // it holds for the whole PluginHost process; JS sets it on every config load/save.
     private static volatile boolean fileLog = true;
+    // Logcat tag of this plugin's own lines (`adb logcat -s SuperHubOne`). It was
+    // SuperDashboard's tag, which mixed both plugins' lines when both are installed.
+    private static final String LOG_TAG = "SuperHubOne";
+    // The setting is also kept in SharedPreferences: lines logged when the plugin
+    // starts, before JS has read config.json, must already honour "No log".
+    private static volatile boolean fileLogLoaded = false;
+    private static final String LOG_PREFS = "superhubone";
+    private static final String PREF_FILE_LOG = "fileLog";
+
+    private void loadFileLogOnce() {
+        if (fileLogLoaded) return;
+        try {
+            // Default false, like the debugLog setting: never write a file before the user asked.
+            fileLog = getReactApplicationContext()
+                    .getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(PREF_FILE_LOG, false);
+        } catch (Exception ignored) {
+        }
+        fileLogLoaded = true;
+    }
 
     @ReactMethod
     public void setFileLog(boolean on, Promise promise) {
         fileLog = on;
+        fileLogLoaded = true;
+        try {
+            getReactApplicationContext()
+                    .getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean(PREF_FILE_LOG, on).apply();
+        } catch (Exception ignored) {
+        }
         promise.resolve(true);
     }
 
     @ReactMethod
     public void appendLog(String text, Promise promise) {
         // Mirror to logcat first: it survives whatever happens to the file
-        // (`adb logcat -s SuperDashboard`).
-        android.util.Log.i("SuperDashboard", text);
+        // (`adb logcat -s SuperHubOne`).
+        android.util.Log.i(LOG_TAG, text);
+        loadFileLogOnce();
         if (!fileLog) {
             promise.resolve(true);
             return;
@@ -783,7 +811,7 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
                     int n;
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 } catch (Exception e) {
-                    android.util.Log.w("SuperDashboard", "log rotate copy failed", e);
+                    android.util.Log.w(LOG_TAG, "log rotate copy failed", e);
                 }
                 fresh = true; // truncate: overwrite is allowed wherever append is
             }
@@ -792,7 +820,7 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
             }
             promise.resolve(true);
         } catch (Exception e) {
-            android.util.Log.w("SuperDashboard", "appendLog failed", e);
+            android.util.Log.w(LOG_TAG, "appendLog failed", e);
             promise.reject("LOG_FAILED", e.getClass().getSimpleName() + ": " + e.getMessage(), e);
         }
     }
