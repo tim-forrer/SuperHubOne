@@ -1003,6 +1003,9 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
                         // the window's alpha so the corners show the note behind, as intended.
                         PixelFormat.TRANSLUCENT);
                 // Coordinates are top-left origin (matches the drag handler).
+                // A restart of the Supernote clears the static lastX/lastY: fall back
+                // to the position saved in SharedPreferences at the end of the last drag.
+                if (lastX < 0) loadBubblePos();
                 // First placement (no dragged position yet) → top-right corner;
                 // x needs the laid-out width, so it's set in a post() below.
                 final boolean firstPlacement = lastX < 0;
@@ -1043,6 +1046,7 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
                         }
                         case MotionEvent.ACTION_UP:
                             if (!dragging) emit("onBubbleTap", Arguments.createMap());
+                            else saveBubblePos(lp.x, lp.y); // kept across restarts
                             return true;
                         default:
                             return false;
@@ -1051,6 +1055,23 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
 
                 overlayView = panel;
                 wm.addView(overlayView, overlayParams);
+                if (!firstPlacement) {
+                    // A saved position from the other orientation could sit off the
+                    // screen: pull it back inside once the bubble's size is known.
+                    panel.post(() -> {
+                        try {
+                            int x = clamp(lp.x, 0, Math.max(0, screenW() - panel.getWidth()));
+                            int y = clamp(lp.y, 0, Math.max(0, screenH() - panel.getHeight()));
+                            if (x != lp.x || y != lp.y) {
+                                lp.x = x;
+                                lp.y = y;
+                                lastX = x;
+                                lastY = y;
+                                bubbleWm.updateViewLayout(panel, lp);
+                            }
+                        } catch (Exception ignored) {}
+                    });
+                }
                 if (firstPlacement) {
                     // Snap to the top-right once the bubble's width is known.
                     panel.post(() -> {
@@ -1068,6 +1089,34 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
                 promise.reject("SHOW_BUBBLE_FAILED", e.getClass().getSimpleName() + ": " + e.getMessage(), e);
             }
         });
+    }
+
+    // The bubble's last dragged position, kept across restarts. The preferences file
+    // is named after this plugin: every plugin runs in the same PluginHost process,
+    // so a shared name would mix up the positions of different plugins' bubbles.
+    private static final String BUBBLE_PREFS = "superhubone";
+    private static final String PREF_BUBBLE_X = "bubbleX", PREF_BUBBLE_Y = "bubbleY";
+
+    private void loadBubblePos() {
+        try {
+            android.content.SharedPreferences sp = getReactApplicationContext()
+                    .getSharedPreferences(BUBBLE_PREFS, Context.MODE_PRIVATE);
+            int x = sp.getInt(PREF_BUBBLE_X, -1), y = sp.getInt(PREF_BUBBLE_Y, -1);
+            if (x >= 0 && y >= 0) {
+                lastX = x;
+                lastY = y;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void saveBubblePos(int x, int y) {
+        try {
+            getReactApplicationContext()
+                    .getSharedPreferences(BUBBLE_PREFS, Context.MODE_PRIVATE)
+                    .edit().putInt(PREF_BUBBLE_X, x).putInt(PREF_BUBBLE_Y, y).apply();
+        } catch (Exception ignored) {
+        }
     }
 
     @ReactMethod
