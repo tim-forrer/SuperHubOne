@@ -915,9 +915,9 @@ export function HubSettings(): React.JSX.Element {
               </View>
             </Card>
 
-            <Card title="Recent and Bookshelf previews" note="Show assigned notebook covers, first pages of PDFs and EPUB covers when available. The default shows last pages for recent notes and file labels for documents.">
+            <Card title="File Previews" note="Choose how files appear in Recent and Bookshelf. Cover mode shows page 1 for PDFs.">
               <Choice
-                options={[{v: 'cover', label: 'Use covers'}, {v: 'last', label: 'Last pages and labels'}]}
+                options={[{v: 'last', label: 'Last page/Filename'}, {v: 'cover', label: 'Use covers'}]}
                 value={home.preferNoteCover ? 'cover' : 'last'}
                 onChange={v => update(c => void (c.home.preferNoteCover = v === 'cover'))}
               />
