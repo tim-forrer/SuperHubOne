@@ -1,5 +1,6 @@
 package com.dashboard;
 
+import android.graphics.Bitmap;
 import android.util.Xml;
 
 import org.xmlpull.v1.XmlPullParser;
@@ -11,17 +12,21 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /** Reads an EPUB's declared cover from the archive without extracting files or loading web content. */
 final class EpubCover {
     private static final int MAX_XML_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_WRAPPER_IMAGE_ATTEMPTS = 8;
 
     private EpubCover() {}
 
-    static byte[] readImage(File source, int maxImageBytes) throws IOException {
+    static Bitmap readImage(File source, int maxImageBytes, Function<byte[], Bitmap> decode) throws IOException {
         try (ZipFile book = new ZipFile(source)) {
             String opfPath = packagePath(book);
             if (opfPath == null) return null;
@@ -57,11 +62,16 @@ final class EpubCover {
                         break;
                 }
             }
+            Set<String> attemptedPaths = new HashSet<>();
             for (String href : new String[]{markedCover, legacyCover, coverPage}) {
                 String path = resolvePath(opfPath, href);
-                if (path == null) continue;
-                byte[] image = readCoverResource(book, path, maxImageBytes);
-                if (image != null) return image;
+                if (path == null || !attemptedPaths.add(path)) continue;
+                try {
+                    Bitmap image = readCoverResource(book, path, maxImageBytes, decode);
+                    if (image != null) return image;
+                } catch (XmlPullParserException e) {
+                    // A malformed cover wrapper can still have a valid alternate cover.
+                }
             }
             return null;
         } catch (XmlPullParserException e) {
@@ -81,23 +91,30 @@ final class EpubCover {
         if (container == null) return null;
         for (int event = container.next(); event != XmlPullParser.END_DOCUMENT; event = container.next()) {
             if (event == XmlPullParser.START_TAG && "rootfile".equals(container.getName())) {
-                return container.getAttributeValue(null, "full-path");
+                String rawPath = container.getAttributeValue(null, "full-path");
+                String path = resolvePath("", rawPath);
+                if (fileEntry(book, path) != null) return path;
+                // Some older EPUBs declare a literal ZIP name, including unescaped spaces.
+                if (!isRelativeArchivePath(rawPath)) continue;
+                if (fileEntry(book, rawPath) != null) return rawPath;
             }
         }
         return null;
     }
 
-    private static byte[] readCoverResource(ZipFile book, String path, int maxImageBytes)
+    private static Bitmap readCoverResource(ZipFile book, String path, int maxImageBytes,
+                                           Function<byte[], Bitmap> decode)
             throws IOException, XmlPullParserException {
         String lowerPath = path.toLowerCase(Locale.ROOT);
         if (!lowerPath.endsWith(".xhtml") && !lowerPath.endsWith(".html") &&
                 !lowerPath.endsWith(".htm") && !lowerPath.endsWith(".svg")) {
-            return readEntry(book, path, maxImageBytes);
+            return decodeCoverEntry(book, path, maxImageBytes, decode);
         }
 
         // An EPUB 2 cover page often wraps a raster image in XHTML or SVG.
         XmlPullParser cover = parser(readEntry(book, path, MAX_XML_BYTES));
         if (cover == null) return null;
+        int remainingImages = MAX_WRAPPER_IMAGE_ATTEMPTS;
         for (int event = cover.next(); event != XmlPullParser.END_DOCUMENT; event = cover.next()) {
             if (event != XmlPullParser.START_TAG) continue;
             String href;
@@ -111,10 +128,19 @@ final class EpubCover {
             } else {
                 continue;
             }
-            byte[] image = readEntry(book, resolvePath(path, href), maxImageBytes);
+            String imagePath = resolvePath(path, href);
+            if (imagePath == null) continue;
+            if (remainingImages-- == 0) return null;
+            Bitmap image = decodeCoverEntry(book, imagePath, maxImageBytes, decode);
             if (image != null) return image;
         }
         return null;
+    }
+
+    private static Bitmap decodeCoverEntry(ZipFile book, String path, int maxImageBytes,
+                                           Function<byte[], Bitmap> decode) throws IOException {
+        byte[] image = readEntry(book, path, maxImageBytes);
+        return image == null ? null : decode.apply(image);
     }
 
     private static String resolvePath(String base, String href) {
@@ -125,11 +151,20 @@ final class EpubCover {
             // The archive entry name is a decoded ZIP path. Only the href is URL encoded.
             URI root = new URI(null, null, "/" + base, null);
             String resolved = root.resolve(reference).normalize().getPath();
-            if (resolved == null || resolved.length() < 2 || resolved.startsWith("/../")) return null;
-            return resolved.substring(1);
+            if (resolved == null || !resolved.startsWith("/")) return null;
+            String path = resolved.substring(1);
+            return isRelativeArchivePath(path) ? path : null;
         } catch (URISyntaxException e) {
             return null;
         }
+    }
+
+    private static boolean isRelativeArchivePath(String path) {
+        if (path == null || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0) return false;
+        for (String part : path.split("/", -1)) {
+            if (part.isEmpty() || ".".equals(part) || "..".equals(part)) return false;
+        }
+        return true;
     }
 
     private static XmlPullParser parser(byte[] xml) throws XmlPullParserException {
@@ -141,12 +176,15 @@ final class EpubCover {
         return parser;
     }
 
-    private static byte[] readEntry(ZipFile book, String path, int limit) throws IOException {
+    private static ZipEntry fileEntry(ZipFile book, String path) {
         if (path == null) return null;
         ZipEntry entry = book.getEntry(path);
-        if (entry == null || entry.isDirectory() || entry.getSize() <= 0 || entry.getSize() > limit) {
-            return null;
-        }
+        return entry != null && !entry.isDirectory() ? entry : null;
+    }
+
+    private static byte[] readEntry(ZipFile book, String path, int limit) throws IOException {
+        ZipEntry entry = fileEntry(book, path);
+        if (entry == null || entry.getSize() <= 0 || entry.getSize() > limit) return null;
         byte[] bytes = new byte[(int) entry.getSize()];
         try (DataInputStream stream = new DataInputStream(book.getInputStream(entry))) {
             stream.readFully(bytes);

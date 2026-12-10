@@ -343,7 +343,7 @@ export function DrawnHome({look, nomad, items, hour24, analog, recent, preferNot
   const {now, level} = useNow(nonce);
   const S = SPEC[look];
   const D = nomad ? S.nomad : S.manta;
-  const thumbs = useRecentThumbs(recent ? (nomad ? 3 : 5) : 0, nonce, preferNoteCover && S.recent.frame !== 'list');
+  const thumbs = useRecentThumbs(recent ? (nomad ? 3 : 5) : 0, nonce, preferNoteCover, S.recent.frame !== 'list');
   const s = box.w ? Math.min(box.w / 600, box.h / 800) : 0;
   const g = useMemo(() => ({ox: (box.w - 600 * s) / 2, oy: (box.h - 800 * s) / 2, s}), [box.w, box.h, s]);
   const {time, ampm} = timeParts(now, hour24);

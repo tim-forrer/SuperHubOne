@@ -4,7 +4,7 @@
  * Favourites, Keywords...) render underneath it in App.tsx. Greyscale only.
  */
 import React, {useEffect, useState} from 'react';
-import {DeviceEventEmitter, Image, NativeModules, ScrollView, Text, TouchableOpacity, View} from 'react-native';
+import {AppState, DeviceEventEmitter, Image, NativeModules, ScrollView, Text, TouchableOpacity, View} from 'react-native';
 import {PluginFileAPI} from 'sn-plugin-lib';
 
 import {AnalogClock} from './analog';
@@ -435,17 +435,29 @@ async function pagePreview(path: string, mtime: number, page0 = -1): Promise<str
 
 const DOCUMENT_COVER_EXT = /\.(pdf|epub)$/i;
 
-async function filePreview(path: string, mtime: number, preferNoteCover: boolean): Promise<string | undefined> {
-  const isNote = /\.note$/i.test(path);
-  if (preferNoteCover && (isNote || DOCUMENT_COVER_EXT.test(path))) {
-    try {
-      const cover = await DashboardNative?.fileCoverThumbnail?.(path);
-      if (cover) return cover;
-    } catch {
-      // Use the usual preview if the cover can't be read.
-    }
+function previewsAreVisible(): boolean {
+  // Some hosts have not reported their initial state when the dashboard mounts.
+  return AppState.currentState == null || AppState.currentState === 'active';
+}
+
+function usePreviewVisibility(): boolean {
+  const [visible, setVisible] = useState(previewsAreVisible);
+  useEffect(() => {
+    // The host can hide the dashboard without unmounting it.
+    const sub = AppState.addEventListener('change', state => setVisible(state === 'active'));
+    setVisible(previewsAreVisible());
+    return () => sub.remove();
+  }, []);
+  return visible;
+}
+
+async function fileCoverPreview(path: string, preferNoteCover: boolean): Promise<string | undefined> {
+  if (!preferNoteCover || (!/\.note$/i.test(path) && !DOCUMENT_COVER_EXT.test(path))) return undefined;
+  try {
+    return (await DashboardNative?.fileCoverThumbnail?.(path)) || undefined;
+  } catch {
+    return undefined;
   }
-  return isNote ? pagePreview(path, mtime) : undefined;
 }
 
 export function ago(ms: number): string {
@@ -460,39 +472,49 @@ export function ago(ms: number): string {
 }
 
 /** The most recent notes and documents with their modified time, page previews filled in one at a time. */
-export function useRecentThumbs(count: number, nonce: number, preferNoteCover: boolean): Thumb[] | null {
+export function useRecentThumbs(count: number, nonce: number, preferNoteCover: boolean, showImages = true): Thumb[] | null {
   const [result, setResult] = useState<{preferNoteCover: boolean; items: Thumb[]} | null>(null);
   const tick = useRefreshTick();
+  const visible = usePreviewVisibility();
   useEffect(() => {
+    if (count <= 0 || !visible) return;
     let alive = true;
-    if (count <= 0) return;
+    const isCurrent = () => alive && previewsAreVisible();
     (async () => {
+      if (!isCurrent()) return;
       const paths = (await readRecent()).slice(0, count);
+      if (!isCurrent()) return;
       const base: Thumb[] = await Promise.all(paths.map(async p => ({path: p, mtime: await mtimeOf(p)})));
-      if (!alive) return;
+      if (!isCurrent()) return;
       setResult(prev => ({
         preferNoteCover,
         items: base.map(b => ({
           ...b,
-          png: prev?.preferNoteCover === preferNoteCover
+          png: showImages && prev?.preferNoteCover === preferNoteCover
             ? prev.items.find(x => x.path === b.path && x.mtime === b.mtime)?.png
             : undefined,
         })),
       }));
+      if (!showImages) return;
       // one at a time: rendering pages is heavy on the tablet
       for (const item of base) {
-        if (!alive) return;
-        const png = await filePreview(item.path, item.mtime, preferNoteCover);
-        if (!alive) return;
-        setResult(cur => cur?.preferNoteCover === preferNoteCover
-          ? {...cur, items: cur.items.map(x => (x.path === item.path ? {...x, png} : x))}
-          : cur);
+        if (!isCurrent()) return;
+        let png = await fileCoverPreview(item.path, preferNoteCover);
+        if (!isCurrent()) return;
+        if (!png) png = await pagePreview(item.path, item.mtime);
+        if (!isCurrent()) return;
+        setResult(cur => {
+          if (cur?.preferNoteCover !== preferNoteCover) return cur;
+          const changed = (x: Thumb) => x.path === item.path && x.mtime === item.mtime && x.png !== png;
+          if (!cur.items.some(changed)) return cur;
+          return {...cur, items: cur.items.map(x => (changed(x) ? {...x, png} : x))};
+        });
       }
     })();
     return () => {
       alive = false;
     };
-  }, [count, nonce, tick, preferNoteCover]);
+  }, [count, nonce, tick, preferNoteCover, showImages, visible]);
   return result?.preferNoteCover === preferNoteCover ? result.items : null;
 }
 
@@ -819,43 +841,49 @@ async function booksFor(kind: ShelfKind, favPaths: string[], starFolders: string
 export function RecentShelves({shelves, favPaths, starFolders, nonce, preferNoteCover, font, s = 1}: {shelves: ShelfKind[]; favPaths: string[]; starFolders: string[]; nonce: number; preferNoteCover: boolean; font?: string; s?: number}) {
   const [books, setBooks] = useState<Record<number, Book[] | null>>({});
   const tick = useRefreshTick();
+  const visible = usePreviewVisibility();
   useEffect(() => {
+    if (!visible) return;
     let alive = true;
+    const isCurrent = () => alive && previewsAreVisible();
     const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       return Promise.race([p, new Promise<T>(r => (timer = setTimeout(() => r(fallback), ms)))]).finally(() => clearTimeout(timer));
     };
-    (async () => {
-      // each shelf loads on its own, so one slow source can't hold up the others...
-      const lists = await Promise.all(
-        shelves.map(async (k, i) => {
-          let list: Book[] = [];
-          try {
-            list = await withTimeout(booksFor(k, favPaths, starFolders), 15000, [] as Book[]);
-          } catch (e: any) {
-            log(`shelf ${k} failed: ${e?.message}`);
-          }
-          log(`shelf ${k}: ${list.length} covers`);
-          if (alive) setBooks(cur => ({...cur, [i]: list}));
-          return list;
-        }),
-      );
-      // ...then the page previews, one at a time across all shelves: rendering pages is heavy on the tablet
-      for (let i = 0; i < lists.length; i++)
-        for (const b of lists[i]) {
-          if (!alive) return;
-          if (isFolder(b.path)) continue;
-          const preview = shelves[i] === 'notes' || DOCUMENT_COVER_EXT.test(b.path)
-            ? filePreview(b.path, b.mtime, preferNoteCover)
-            : pagePreview(b.path, b.mtime, b.page0);
-          const png = await withTimeout(preview, 10000, undefined);
-          if (alive && png) setBooks(cur => ({...cur, [i]: (cur[i] ?? []).map(x => (x.key === b.key ? {...x, png} : x))}));
-        }
-    })();
+    const fillPreviews = async (kind: ShelfKind, index: number, list: Book[]) => {
+      for (const b of list) {
+        if (!isCurrent()) return;
+        if (isFolder(b.path)) continue;
+        const documentCover = DOCUMENT_COVER_EXT.test(b.path);
+        if (DOC_EXT.test(b.path) && (!preferNoteCover || !documentCover)) continue;
+        let png = kind === 'notes' || documentCover ? await fileCoverPreview(b.path, preferNoteCover) : undefined;
+        if (!isCurrent()) return;
+        // Only the legacy SDK renderer needs a timeout. The cover worker can
+        // finish slowly and still supply the preview without queuing the next job.
+        if (!png && !documentCover) png = await withTimeout(pagePreview(b.path, b.mtime, b.page0), 10000, undefined);
+        if (!isCurrent()) return;
+        if (png) setBooks(cur => ({...cur, [index]: (cur[index] ?? []).map(x => (x.key === b.key ? {...x, png} : x))}));
+      }
+    };
+    // Each shelf feeds its files to one serial render queue as soon as they are listed.
+    let queue = Promise.resolve();
+    shelves.forEach(async (kind, index) => {
+      if (!isCurrent()) return;
+      let list: Book[] = [];
+      try {
+        list = await withTimeout(booksFor(kind, favPaths, starFolders), 15000, [] as Book[]);
+      } catch (e: any) {
+        log(`shelf ${kind} failed: ${e?.message}`);
+      }
+      if (!isCurrent()) return;
+      log(`shelf ${kind}: ${list.length} covers`);
+      setBooks(cur => ({...cur, [index]: list}));
+      queue = queue.then(() => fillPreviews(kind, index, list)).catch(e => log(`shelf ${kind} preview failed: ${e?.message}`));
+    });
     return () => {
       alive = false;
     };
-  }, [nonce, tick, preferNoteCover, shelves.join('|'), favPaths.join('|'), starFolders.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nonce, tick, preferNoteCover, visible, shelves.join('|'), favPaths.join('|'), starFolders.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
   const ff = font ? {fontFamily: font} : null;
   // Size the covers to the screen: as wide as five across allows, but no taller than lets every
   // shelf fit without scrolling (on a Nomad the third shelf used to sit below the screen).
