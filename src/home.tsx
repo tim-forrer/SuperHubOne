@@ -433,18 +433,19 @@ async function pagePreview(path: string, mtime: number, page0 = -1): Promise<str
   }
 }
 
-/** Use the cover saved by Supernote's Set Cover action, when it's available. */
-async function recentNotePreview(path: string, mtime: number, preferNoteCover: boolean): Promise<string | undefined> {
-  if (!/\.note$/i.test(path)) return undefined;
-  if (preferNoteCover) {
+const DOCUMENT_COVER_EXT = /\.(pdf|epub)$/i;
+
+async function filePreview(path: string, mtime: number, preferNoteCover: boolean): Promise<string | undefined> {
+  const isNote = /\.note$/i.test(path);
+  if (preferNoteCover && (isNote || DOCUMENT_COVER_EXT.test(path))) {
     try {
-      const cover = await DashboardNative?.noteCoverThumbnail?.(path);
+      const cover = await DashboardNative?.fileCoverThumbnail?.(path);
       if (cover) return cover;
     } catch {
-      // Fall back to the same page preview used for notes without a cover.
+      // Use the usual preview if the cover can't be read.
     }
   }
-  return pagePreview(path, mtime);
+  return isNote ? pagePreview(path, mtime) : undefined;
 }
 
 export function ago(ms: number): string {
@@ -481,7 +482,7 @@ export function useRecentThumbs(count: number, nonce: number, preferNoteCover: b
       // one at a time: rendering pages is heavy on the tablet
       for (const item of base) {
         if (!alive) return;
-        const png = await recentNotePreview(item.path, item.mtime, preferNoteCover);
+        const png = await filePreview(item.path, item.mtime, preferNoteCover);
         if (!alive) return;
         setResult(cur => cur?.preferNoteCover === preferNoteCover
           ? {...cur, items: cur.items.map(x => (x.path === item.path ? {...x, png} : x))}
@@ -498,7 +499,7 @@ export function useRecentThumbs(count: number, nonce: number, preferNoteCover: b
 /** The page preview inside a frame, or the file type while there is none. */
 export function ThumbFace({t, size = 34}: {t: Thumb; size?: number}) {
   return t.png ? (
-    <Image source={{uri: 'file://' + t.png}} style={{width: '100%', height: '100%'}} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
+    <Image source={{uri: 'file://' + t.png}} style={{width: '100%', height: '100%'}} resizeMode={DOCUMENT_COVER_EXT.test(t.path) ? 'contain' : 'cover'} resizeMethod="resize" fadeDuration={0} />
   ) : (
     <Text style={{fontSize: size, color: '#9a9a9a', fontWeight: '300'}}>{/\.pdf$/i.test(t.path) ? 'PDF' : /\.epub$/i.test(t.path) ? 'EPUB' : '…'}</Text>
   );
@@ -745,8 +746,8 @@ interface Book {
 function Cover({b, font, s, k = 1}: {b: Book; font?: string; s: number; k?: number}) {
   const ff = font ? {fontFamily: font} : null;
   const t = Math.min(s, 1.0) * k;
-  if (isFolder(b.path) || DOC_EXT.test(b.path)) {
-    const folder = isFolder(b.path);
+  const folder = isFolder(b.path);
+  if (folder || (!b.png && DOC_EXT.test(b.path))) {
     return (
       <View style={{aspectRatio: 0.75, backgroundColor: folder ? '#5a5a5a' : '#3a3a3a', borderLeftWidth: 10 * Math.min(1, k + 0.2), borderColor: '#1e1e1e', padding: 16 * k, justifyContent: 'space-between'}}>
         <Text style={[{fontSize: 22 * t, fontWeight: '600', color: '#ffffff', lineHeight: 28 * t}, ff]} numberOfLines={6}>
@@ -759,7 +760,7 @@ function Cover({b, font, s, k = 1}: {b: Book; font?: string; s: number; k?: numb
   return (
     <View style={{aspectRatio: 0.75, backgroundColor: '#ffffff', borderWidth: 1.5, borderColor: '#444444', overflow: 'hidden', alignItems: 'center', justifyContent: 'center'}}>
       {b.png ? (
-        <Image source={{uri: 'file://' + b.png}} style={{width: '100%', height: '100%'}} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
+        <Image source={{uri: 'file://' + b.png}} style={{width: '100%', height: '100%'}} resizeMode={DOCUMENT_COVER_EXT.test(b.path) ? 'contain' : 'cover'} resizeMethod="resize" fadeDuration={0} />
       ) : (
         <Text style={[{fontSize: 18 * s, color: GREY, padding: 10, textAlign: 'center'}, ff]}>{noteTitle(b.path)}</Text>
       )}
@@ -843,9 +844,9 @@ export function RecentShelves({shelves, favPaths, starFolders, nonce, preferNote
       for (let i = 0; i < lists.length; i++)
         for (const b of lists[i]) {
           if (!alive) return;
-          if (isFolder(b.path) || DOC_EXT.test(b.path)) continue;
-          const preview = shelves[i] === 'notes'
-            ? recentNotePreview(b.path, b.mtime, preferNoteCover)
+          if (isFolder(b.path)) continue;
+          const preview = shelves[i] === 'notes' || DOCUMENT_COVER_EXT.test(b.path)
+            ? filePreview(b.path, b.mtime, preferNoteCover)
             : pagePreview(b.path, b.mtime, b.page0);
           const png = await withTimeout(preview, 10000, undefined);
           if (alive && png) setBooks(cur => ({...cur, [i]: (cur[i] ?? []).map(x => (x.key === b.key ? {...x, png} : x))}));

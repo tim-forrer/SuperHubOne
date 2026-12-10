@@ -266,7 +266,7 @@ export interface HomeConfig {
   gamerDock: DockItem[];
   /** How many recent page previews to show (0 hides the strip). */
   recent: number;
-  /** Prefer Supernote's assigned notebook cover in recent note previews. */
+  /** Prefer notebook and document covers where preview images are shown. */
   preferNoteCover: boolean;
   hour24: boolean;
   /** An analog clock instead of digits (every look except Gamer, which always shows digits). */

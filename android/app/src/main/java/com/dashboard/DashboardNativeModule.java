@@ -15,11 +15,13 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.pdf.PdfRenderer;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.StatFs;
 import android.provider.Settings;
 import android.util.TypedValue;
@@ -46,6 +48,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -502,48 +505,48 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
 
     private static final Pattern NOTE_COVER = Pattern.compile("<COVER_([12]):(\\d+)>");
     private static final int MAX_NOTE_FOOTER_BYTES = 4 * 1024 * 1024;
-    private static final int MAX_NOTE_COVER_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_COVER_IMAGE_BYTES = 16 * 1024 * 1024;
     private static final int COVER_THUMB_SIZE = 768;
 
-    /** Extract the assigned cover as a thumbnail. The caller handles notes without a usable cover. */
+    /** Load a thumbnail for a notebook, PDF or EPUB. A missing thumbnail leaves the usual preview. */
     @ReactMethod
-    public void noteCoverThumbnail(String path, Promise promise) {
+    public void fileCoverThumbnail(String path, Promise promise) {
         try {
-            promise.resolve(cacheNoteCover(path));
+            promise.resolve(cacheFileCover(path));
         } catch (IOException | RuntimeException e) {
             promise.resolve(null);
         }
     }
 
-    private String cacheNoteCover(String path) throws IOException {
+    private String cacheFileCover(String path) throws IOException {
+        String lowerPath = path.toLowerCase(Locale.ROOT);
+        boolean noteFile = lowerPath.endsWith(".note");
+        boolean pdf = lowerPath.endsWith(".pdf");
+        if (!noteFile && !pdf && !lowerPath.endsWith(".epub")) return null;
         File source = new File(path);
         long modified = source.lastModified();
         File dir = new File(getReactApplicationContext().getCacheDir(), "superhubone-covers");
         String prefix = UUID.nameUUIDFromBytes(path.getBytes(StandardCharsets.UTF_8)).toString() + "-";
         long length;
         File out;
-        byte[] image;
+        byte[] noteImage = null;
         // Open the source before serving a cached cover so the existing file read permission applies.
-        try (RandomAccessFile note = new RandomAccessFile(source, "r")) {
-            length = note.length();
+        try (RandomAccessFile file = new RandomAccessFile(source, "r")) {
+            length = file.length();
             out = new File(dir, prefix + modified + "-" + length + ".png");
             if (out.isFile() && out.length() > 0) return out.getAbsolutePath();
-            image = readNoteCover(note, length);
-        }
-        if (image == null) return null;
-
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(image, 0, image.length, options);
-        if (options.outWidth <= 0 || options.outHeight <= 0) return null;
-        int longest = Math.max(options.outWidth, options.outHeight);
-        options.inJustDecodeBounds = false;
-        options.inSampleSize = 1;
-        while (longest / options.inSampleSize > COVER_THUMB_SIZE * 2) {
-            options.inSampleSize *= 2;
+            if (noteFile) noteImage = readNoteCover(file, length);
         }
         if (!dir.isDirectory() && !dir.mkdirs()) return null;
-        Bitmap bitmap = BitmapFactory.decodeByteArray(image, 0, image.length, options);
+
+        Bitmap bitmap;
+        if (noteFile) {
+            bitmap = decodeCoverImage(noteImage);
+        } else if (pdf) {
+            bitmap = renderPdfCover(source);
+        } else {
+            bitmap = decodeCoverImage(EpubCover.readImage(source, MAX_COVER_IMAGE_BYTES));
+        }
         if (bitmap == null) return null;
 
         File temp = null;
@@ -565,6 +568,42 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
             }
         }
         return out.getAbsolutePath();
+    }
+
+    private static Bitmap decodeCoverImage(byte[] image) {
+        if (image == null) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(image, 0, image.length, options);
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null;
+        int longest = Math.max(options.outWidth, options.outHeight);
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = 1;
+        while (longest / options.inSampleSize > COVER_THUMB_SIZE * 2) {
+            options.inSampleSize *= 2;
+        }
+        return BitmapFactory.decodeByteArray(image, 0, image.length, options);
+    }
+
+    private static Bitmap renderPdfCover(File source) throws IOException {
+        try (ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY);
+             PdfRenderer renderer = new PdfRenderer(descriptor)) {
+            if (renderer.getPageCount() == 0) return null;
+            try (PdfRenderer.Page page = renderer.openPage(0)) {
+                float scale = (float) COVER_THUMB_SIZE / Math.max(page.getWidth(), page.getHeight());
+                int width = Math.max(1, Math.round(page.getWidth() * scale));
+                int height = Math.max(1, Math.round(page.getHeight() * scale));
+                Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                try {
+                    bitmap.eraseColor(Color.WHITE);
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    return bitmap;
+                } catch (RuntimeException e) {
+                    bitmap.recycle();
+                    throw e;
+                }
+            }
+        }
     }
 
     private static byte[] readNoteCover(RandomAccessFile note, long length) throws IOException {
@@ -589,7 +628,7 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
         if (offset < 4 || offset > footer - 4) return null;
         note.seek(offset);
         long coverSize = readLE32(note);
-        if (coverSize == 0 || coverSize > MAX_NOTE_COVER_BYTES || coverSize > footer - offset - 4) return null;
+        if (coverSize == 0 || coverSize > MAX_COVER_IMAGE_BYTES || coverSize > footer - offset - 4) return null;
         byte[] image = new byte[(int) coverSize];
         note.readFully(image);
         return image;
