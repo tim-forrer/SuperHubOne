@@ -319,7 +319,7 @@ export const DEFAULT_HOME: HomeConfig = {
   v: HOME_VERSION,
   on: true,
   recent: 5,
-  preferNoteCover: true,
+  preferNoteCover: false,
   hour24: true,
   analog: false,
   clockBold: true,
