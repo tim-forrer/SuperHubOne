@@ -433,6 +433,20 @@ async function pagePreview(path: string, mtime: number, page0 = -1): Promise<str
   }
 }
 
+/** Use the cover saved by Supernote's Set Cover action, when it's available. */
+async function recentNotePreview(path: string, mtime: number, preferNoteCover: boolean): Promise<string | undefined> {
+  if (!/\.note$/i.test(path)) return undefined;
+  if (preferNoteCover) {
+    try {
+      const cover = await DashboardNative?.noteCoverThumbnail?.(path);
+      if (cover) return cover;
+    } catch {
+      // Fall back to the same page preview used for notes without a cover.
+    }
+  }
+  return pagePreview(path, mtime);
+}
+
 export function ago(ms: number): string {
   if (!ms) return '';
   const min = Math.round((Date.now() - ms) / 60000);
@@ -445,8 +459,8 @@ export function ago(ms: number): string {
 }
 
 /** The most recent notes and documents with their modified time, page previews filled in one at a time. */
-export function useRecentThumbs(count: number, nonce: number): Thumb[] | null {
-  const [items, setItems] = useState<Thumb[] | null>(null);
+export function useRecentThumbs(count: number, nonce: number, preferNoteCover: boolean): Thumb[] | null {
+  const [result, setResult] = useState<{preferNoteCover: boolean; items: Thumb[]} | null>(null);
   const tick = useRefreshTick();
   useEffect(() => {
     let alive = true;
@@ -455,19 +469,30 @@ export function useRecentThumbs(count: number, nonce: number): Thumb[] | null {
       const paths = (await readRecent()).slice(0, count);
       const base: Thumb[] = await Promise.all(paths.map(async p => ({path: p, mtime: await mtimeOf(p)})));
       if (!alive) return;
-      setItems(prev => base.map(b => ({...b, png: prev?.find(x => x.path === b.path && x.mtime === b.mtime)?.png})));
+      setResult(prev => ({
+        preferNoteCover,
+        items: base.map(b => ({
+          ...b,
+          png: prev?.preferNoteCover === preferNoteCover
+            ? prev.items.find(x => x.path === b.path && x.mtime === b.mtime)?.png
+            : undefined,
+        })),
+      }));
       // one at a time: rendering pages is heavy on the tablet
-      for (let i = 0; i < base.length; i++) {
-        const png = await pagePreview(base[i].path, base[i].mtime);
+      for (const item of base) {
         if (!alive) return;
-        if (png) setItems(cur => (cur ? cur.map(x => (x.path === base[i].path ? {...x, png} : x)) : cur));
+        const png = await recentNotePreview(item.path, item.mtime, preferNoteCover);
+        if (!alive) return;
+        setResult(cur => cur?.preferNoteCover === preferNoteCover
+          ? {...cur, items: cur.items.map(x => (x.path === item.path ? {...x, png} : x))}
+          : cur);
       }
     })();
     return () => {
       alive = false;
     };
-  }, [count, nonce, tick]);
-  return items;
+  }, [count, nonce, tick, preferNoteCover]);
+  return result?.preferNoteCover === preferNoteCover ? result.items : null;
 }
 
 /** The page preview inside a frame, or the file type while there is none. */
@@ -480,8 +505,8 @@ export function ThumbFace({t, size = 34}: {t: Thumb; size?: number}) {
 }
 
 /** Pencil sketch's and Minimal's recent pages along the bottom of the home screen. */
-export function RecentStrip({count, nonce, font, look = 'minimal'}: {count: number; nonce: number; font?: string; look?: LookId}) {
-  const items = useRecentThumbs(count, nonce);
+export function RecentStrip({count, nonce, preferNoteCover, font, look = 'minimal'}: {count: number; nonce: number; preferNoteCover: boolean; font?: string; look?: LookId}) {
+  const items = useRecentThumbs(count, nonce, preferNoteCover);
   if (count <= 0) return null;
   const ff = font ? {fontFamily: font} : null;
   const pencil = look === 'pencil';
@@ -790,7 +815,7 @@ async function booksFor(kind: ShelfKind, favPaths: string[], starFolders: string
 }
 
 /** The Bookshelf page: the shelves the user chose in settings, in their order. */
-export function RecentShelves({shelves, favPaths, starFolders, nonce, font, s = 1}: {shelves: ShelfKind[]; favPaths: string[]; starFolders: string[]; nonce: number; font?: string; s?: number}) {
+export function RecentShelves({shelves, favPaths, starFolders, nonce, preferNoteCover, font, s = 1}: {shelves: ShelfKind[]; favPaths: string[]; starFolders: string[]; nonce: number; preferNoteCover: boolean; font?: string; s?: number}) {
   const [books, setBooks] = useState<Record<number, Book[] | null>>({});
   const tick = useRefreshTick();
   useEffect(() => {
@@ -819,14 +844,17 @@ export function RecentShelves({shelves, favPaths, starFolders, nonce, font, s = 
         for (const b of lists[i]) {
           if (!alive) return;
           if (isFolder(b.path) || DOC_EXT.test(b.path)) continue;
-          const png = await withTimeout(pagePreview(b.path, b.mtime, b.page0), 10000, undefined);
+          const preview = shelves[i] === 'notes'
+            ? recentNotePreview(b.path, b.mtime, preferNoteCover)
+            : pagePreview(b.path, b.mtime, b.page0);
+          const png = await withTimeout(preview, 10000, undefined);
           if (alive && png) setBooks(cur => ({...cur, [i]: (cur[i] ?? []).map(x => (x.key === b.key ? {...x, png} : x))}));
         }
     })();
     return () => {
       alive = false;
     };
-  }, [nonce, tick, shelves.join('|'), favPaths.join('|'), starFolders.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nonce, tick, preferNoteCover, shelves.join('|'), favPaths.join('|'), starFolders.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
   const ff = font ? {fontFamily: font} : null;
   // Size the covers to the screen: as wide as five across allows, but no taller than lets every
   // shelf fit without scrolling (on a Nomad the third shelf used to sit below the screen).

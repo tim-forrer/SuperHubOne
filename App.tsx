@@ -293,7 +293,7 @@ function DashboardScreen(): React.JSX.Element {
     return shell(<ConsoleHome items={home.gamerDock.slice(0, info.slots)} labels={home.labels !== false} hour24={home.hour24} nonce={nonce} onBlock={openBlock} onNewNote={setNewNote} />);
   if (cfg && home && !page && !focused && info.renderer === 'drawn')
     return shell(
-      <DrawnHome look={look as DrawnLook} nomad={nomad} items={home.dock} hour24={home.hour24} analog={home.analog === true} recent={home.recent > 0} nonce={nonce} onBlock={openBlock} onNewNote={setNewNote} onDay={dayTap} />
+      <DrawnHome look={look as DrawnLook} nomad={nomad} items={home.dock} hour24={home.hour24} analog={home.analog === true} recent={home.recent > 0} preferNoteCover={home.preferNoteCover} nonce={nonce} onBlock={openBlock} onNewNote={setNewNote} onDay={dayTap} />
     );
 
   return shell(
@@ -323,6 +323,7 @@ function DashboardScreen(): React.JSX.Element {
       {cfg && page === 'recent' && (
         <RecentShelves
           shelves={cfg.home.shelves}
+          preferNoteCover={cfg.home.preferNoteCover}
           favPaths={favPaths}
           starFolders={starFolders}
           nonce={nonce}
@@ -351,7 +352,7 @@ function DashboardScreen(): React.JSX.Element {
               <View style={{flex: 1, justifyContent: 'center', paddingVertical: nomad ? 10 : 20}}>
                 <Dock items={home.dock} onBlock={openBlock} onNewNote={setNewNote} font={fontFamily} look={look} nomad={nomad} />
               </View>
-              <RecentStrip count={home.recent} nonce={nonce} font={fontFamily} look={look} />
+              <RecentStrip count={home.recent} nonce={nonce} preferNoteCover={home.preferNoteCover} font={fontFamily} look={look} />
             </View>
           </ScrollView>
         ) : (

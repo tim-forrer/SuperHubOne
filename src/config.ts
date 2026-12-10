@@ -266,6 +266,8 @@ export interface HomeConfig {
   gamerDock: DockItem[];
   /** How many recent page previews to show (0 hides the strip). */
   recent: number;
+  /** Prefer Supernote's assigned notebook cover in recent note previews. */
+  preferNoteCover: boolean;
   hour24: boolean;
   /** An analog clock instead of digits (every look except Gamer, which always shows digits). */
   analog?: boolean;
@@ -317,6 +319,7 @@ export const DEFAULT_HOME: HomeConfig = {
   v: HOME_VERSION,
   on: true,
   recent: 5,
+  preferNoteCover: true,
   hour24: true,
   analog: false,
   clockBold: true,
@@ -631,6 +634,7 @@ function normalizeHome(h: any): HomeConfig {
     dock,
     gamerDock,
     recent: typeof h.recent === 'number' ? Math.max(0, Math.min(8, Math.round(h.recent))) : DEFAULT_HOME.recent,
+    preferNoteCover: typeof h.preferNoteCover === 'boolean' ? h.preferNoteCover : DEFAULT_HOME.preferNoteCover,
     hour24: h.hour24 !== false,
     analog: h.analog === true,
     clockBold: h.clockBold === true,

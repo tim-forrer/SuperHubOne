@@ -915,6 +915,14 @@ export function HubSettings(): React.JSX.Element {
               </View>
             </Card>
 
+            <Card title="Recent note previews" note="Applies to the home screen and the recent notes shelf. Notes without an assigned cover show their last page.">
+              <Choice
+                options={[{v: 'cover', label: 'Notebook cover'}, {v: 'last', label: 'Last page'}]}
+                value={home.preferNoteCover ? 'cover' : 'last'}
+                onChange={v => update(c => void (c.home.preferNoteCover = v === 'cover'))}
+              />
+            </Card>
+
             <Card title="Bookshelf" note="The Bookshelf page has three shelves of up to five covers. Choose what each shelf shows, then point a button at the Bookshelf.">
               {[0, 1, 2].map(k => (
                 <View key={k}>

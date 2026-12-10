@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -40,7 +41,14 @@ import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Native bridge for the Dashboard plugin:
@@ -490,6 +498,101 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
         int b0 = f.read(), b1 = f.read(), b2 = f.read(), b3 = f.read();
         if ((b0 | b1 | b2 | b3) < 0) throw new java.io.EOFException();
         return (b0 & 0xffL) | ((b1 & 0xffL) << 8) | ((b2 & 0xffL) << 16) | ((b3 & 0xffL) << 24);
+    }
+
+    private static final Pattern NOTE_COVER = Pattern.compile("<COVER_([12]):(\\d+)>");
+    private static final int MAX_NOTE_FOOTER_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_NOTE_COVER_BYTES = 16 * 1024 * 1024;
+    private static final int COVER_THUMB_SIZE = 768;
+
+    /** Extract the assigned cover as a thumbnail. The caller handles notes without a usable cover. */
+    @ReactMethod
+    public void noteCoverThumbnail(String path, Promise promise) {
+        try {
+            promise.resolve(cacheNoteCover(path));
+        } catch (IOException | RuntimeException e) {
+            promise.resolve(null);
+        }
+    }
+
+    private String cacheNoteCover(String path) throws IOException {
+        File source = new File(path);
+        long modified = source.lastModified();
+        File dir = new File(getReactApplicationContext().getCacheDir(), "superhubone-covers");
+        String prefix = UUID.nameUUIDFromBytes(path.getBytes(StandardCharsets.UTF_8)).toString() + "-";
+        long length;
+        File out;
+        byte[] image;
+        // Open the source before serving a cached cover so the existing file read permission applies.
+        try (RandomAccessFile note = new RandomAccessFile(source, "r")) {
+            length = note.length();
+            out = new File(dir, prefix + modified + "-" + length + ".png");
+            if (out.isFile() && out.length() > 0) return out.getAbsolutePath();
+            image = readNoteCover(note, length);
+        }
+        if (image == null) return null;
+
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(image, 0, image.length, options);
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null;
+        int longest = Math.max(options.outWidth, options.outHeight);
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = 1;
+        while (longest / options.inSampleSize > COVER_THUMB_SIZE * 2) {
+            options.inSampleSize *= 2;
+        }
+        if (!dir.isDirectory() && !dir.mkdirs()) return null;
+        Bitmap bitmap = BitmapFactory.decodeByteArray(image, 0, image.length, options);
+        if (bitmap == null) return null;
+
+        File temp = null;
+        try {
+            temp = File.createTempFile("cover-", ".tmp", dir);
+            try (FileOutputStream stream = new FileOutputStream(temp)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) return null;
+            }
+            if (source.lastModified() != modified || source.length() != length) return null;
+            if (!temp.renameTo(out)) return null;
+        } finally {
+            bitmap.recycle();
+            if (temp != null) temp.delete();
+        }
+        File[] old = dir.listFiles();
+        if (old != null) {
+            for (File f : old) {
+                if (f.getName().startsWith(prefix) && !f.equals(out)) f.delete();
+            }
+        }
+        return out.getAbsolutePath();
+    }
+
+    private static byte[] readNoteCover(RandomAccessFile note, long length) throws IOException {
+        if (length < 32 || note.readInt() != 0x6e6f7465) return null; // "note"
+        long tail = length - 4;
+        note.seek(tail);
+        long footer = readLE32(note);
+        if (footer < 4 || footer > tail - 4) return null;
+        note.seek(footer);
+        long footerSize = readLE32(note);
+        if (footerSize == 0 || footerSize > MAX_NOTE_FOOTER_BYTES || footerSize > tail - footer - 4) return null;
+        byte[] metadata = new byte[(int) footerSize];
+        note.readFully(metadata);
+
+        // X-series files can use either slot. Prefer COVER_2 when present, even if cleared.
+        long offset = 0;
+        Matcher cover = NOTE_COVER.matcher(new String(metadata, StandardCharsets.UTF_8));
+        while (cover.find()) {
+            offset = Long.parseLong(cover.group(2));
+            if ("2".equals(cover.group(1))) break;
+        }
+        if (offset < 4 || offset > footer - 4) return null;
+        note.seek(offset);
+        long coverSize = readLE32(note);
+        if (coverSize == 0 || coverSize > MAX_NOTE_COVER_BYTES || coverSize > footer - offset - 4) return null;
+        byte[] image = new byte[(int) coverSize];
+        note.readFully(image);
+        return image;
     }
 
     /** Whether an absolute path exists (used before recreating a Picture's backing PNG). */
