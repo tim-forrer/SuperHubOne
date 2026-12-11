@@ -956,6 +956,60 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
         }
     }
 
+    private static final int MAX_KEPT_PREVIEWS = 150;
+
+    /** Page previews live in the host's cache: the plugin's own folder is emptied by every update. */
+    private File previewDir() {
+        return new File(getReactApplicationContext().getCacheDir(), "superhubone-previews");
+    }
+
+    /** The path of a page preview kept earlier, or null. */
+    @ReactMethod
+    public void keptPreview(String name, Promise promise) {
+        File f = new File(previewDir(), name);
+        promise.resolve(f.length() > 0 ? f.getAbsolutePath() : null);
+    }
+
+    /** Move a freshly drawn page preview out of the plugin's folder, replacing older ones of the same
+     *  page (those starting with prefix). Resolves to where it is now: src itself if it can't move or
+     *  isn't finished yet. */
+    @ReactMethod
+    public void keepPreview(String src, String prefix, Promise promise) {
+        File from = new File(src);
+        File dir = previewDir();
+        File out = new File(dir, from.getName());
+        File temp = new File(dir, from.getName() + ".tmp");
+        try {
+            byte[] end = new byte[8];
+            try (RandomAccessFile png = new RandomAccessFile(from, "r")) {
+                png.seek(Math.max(0, png.length() - end.length));
+                png.readFully(end);
+            }
+            if (!new String(end, 0, 4, StandardCharsets.US_ASCII).equals("IEND")) throw new IOException("unfinished");
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no folder");
+            java.nio.file.Files.copy(from.toPath(), temp.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            if (!temp.renameTo(out)) throw new IOException("not renamed");
+        } catch (Exception e) {
+            safeDelete(temp);
+            promise.resolve(src);
+            return;
+        }
+        safeDelete(from);
+        promise.resolve(out.getAbsolutePath());
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        List<File> kept = new ArrayList<>();
+        for (File k : kids) {
+            if (k.getName().startsWith(prefix) && !k.equals(out)) safeDelete(k);
+            else kept.add(k);
+        }
+        if (kept.size() <= MAX_KEPT_PREVIEWS) return;
+        Map<File, Long> when = new HashMap<>();
+        for (File k : kept) when.put(k, k.lastModified());
+        kept.sort(Comparator.comparingLong(when::get));
+        for (File k : kept.subList(0, kept.size() - MAX_KEPT_PREVIEWS)) safeDelete(k);
+    }
+
     /** Copy src → dst (overwrites). Used to recreate a Picture element's backing PNG,
      *  which the note app deletes after save, before modifyElements repositions it. */
     @ReactMethod

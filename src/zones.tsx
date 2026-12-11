@@ -1100,7 +1100,7 @@ function FavouritesZone({zone, theme, ts}: {zone: Extract<Zone, {type: 'favourit
   const isDir = (p: string) => !/\.[a-z0-9]{2,5}$/i.test(p);
   return (
     <ZoneFrame theme={theme} hs={ts.hs} font={ts.font} title={zoneTitle(zone.title, 'Favourites')}>
-      {paths.length === 0 && <Text style={ui.empty}>No favourites yet: add them in ⚙ Configuration → Home screen → Favourites.</Text>}
+      {paths.length === 0 && <Text style={ui.empty}>No favourites yet: add them in ⚙ settings, under For every look.</Text>}
       {paths.map(p => (
         <TouchableOpacity key={p} onPress={() => openPath(p)}>
           <Text style={[ui.listItem, ts.item]} numberOfLines={1}>

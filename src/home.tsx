@@ -413,8 +413,14 @@ async function pagePreview(path: string, mtime: number, page0 = -1): Promise<str
   try {
     const dir = await cacheDir();
     const stem = `thumb_${hashPath(path)}_${page0 < 0 ? 'L' : 'p' + page0}_`;
-    const png = `${dir}${stem}${Math.round(mtime)}.png`;
-    if (await DashboardNative?.fileExists?.(png)) return png;
+    const name = `${stem}${Math.round(mtime)}.png`;
+    const png = dir + name;
+    // drawn into the plugin's folder (the only one the Notes app can write to), then kept where
+    // an update of the plugin doesn't wipe it
+    const kept: string | null = await DashboardNative?.keptPreview?.(name);
+    if (kept) return kept;
+    const keep = async () => (await DashboardNative?.keepPreview?.(png, stem)) || png;
+    if (await DashboardNative?.fileExists?.(png)) return keep();
     let page = page0;
     if (page < 0) {
       const total = unwrap<number>(await PluginFileAPI.getNoteTotalPageNum(path)) ?? 1;
@@ -425,8 +431,7 @@ async function pagePreview(path: string, mtime: number, page0 = -1): Promise<str
       log(`preview failed ${path}: ${JSON.stringify(r?.error ?? r)}`);
       return undefined;
     }
-    DashboardNative?.pruneMatching?.(dir, stem, png.substring(png.lastIndexOf('/') + 1)).catch(() => {});
-    return png;
+    return keep();
   } catch (e: any) {
     log(`preview error ${path}: ${e?.message}`);
     return undefined;
@@ -742,9 +747,9 @@ export function FavouritesPage({paths, nonce, preferNoteCover, font, s = 1}: {pa
   return (
     <ScrollView style={{flex: 1}} onLayout={e => setPageH(e.nativeEvent.layout.height)}>
       <View onLayout={e => setHeadH(e.nativeEvent.layout.height + 22)}>
-        <PageHeading title="♡ Favourites" sub={cards ? `${n} favourite${n === 1 ? '' : 's'} · tap one to open it · change them in ⚙ Configuration → Home screen` : 'loading…'} font={font} s={s} />
+        <PageHeading title="♡ Favourites" sub={cards ? `${n} favourite${n === 1 ? '' : 's'} · tap one to open it · change them in ⚙ settings` : 'loading…'} font={font} s={s} />
       </View>
-      <CardGrid cards={cards} font={font} fitH={pageH && headH ? pageH - headH : undefined} empty={err ? `Couldn't load favourites (${err}).` : 'No favourites yet. Add notes and folders in ⚙ Configuration → Home screen → Favourites.'} s={s} />
+      <CardGrid cards={cards} font={font} fitH={pageH && headH ? pageH - headH : undefined} empty={err ? `Couldn't load favourites (${err}).` : 'No favourites yet. Add notes and folders in ⚙ settings, under For every look.'} s={s} />
     </ScrollView>
   );
 }

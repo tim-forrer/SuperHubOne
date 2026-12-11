@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 (12 December 2026)
+
+- **Covers.** Recent pages, the Bookshelf and Favourites can show each notebook's cover, the first page of a PDF and the cover of an EPUB, instead of a note's last page. Switch it on in settings, under For every look → **File previews** → **Cover**. A note with no cover still shows its last page.
+- **Leave files and folders out of SuperSearch.** SuperSearch's Settings → **Choose files and folders…** lets you pick any file or folder (with everything in it) that should never show up in its results. Everything left out is listed at the top of its Settings with a **Put back** button.
+- **Page previews survive updates.** Installing a new version used to empty them all, so they had to be drawn again.
+- The hint on the Favourites page now points at the right place in settings.
+
 ## 1.2.5 (8 December 2026)
 
 - **Bookshelf fits the screen.** On a Nomad the third shelf sat below the bottom of the screen and the covers weren't centred. The covers are now sized to the screen, so every shelf fits without scrolling on a Nomad and a Manta alike, and the five places on each shelf sit centred.

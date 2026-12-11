@@ -52,6 +52,10 @@ Give each button a name and point it at:
 
 Any button can open anything, and you can point several buttons at the same thing.
 
+### Covers
+
+Recent pages, the Bookshelf and Favourites show each notebook's last page. Settings → **For every look** → **File previews** → **Cover** shows its cover instead, with the first page of a PDF and the cover of an EPUB. A notebook with no cover keeps showing its last page.
+
 ### Files, a file manager
 
 Point a button at **Files** to browse everything on the Supernote, hidden files and folders (names starting with a dot) included, which the Supernote's own file manager never shows. Switch between Internal storage, an SD card and the whole system, go up a folder, sort by name, newest or largest, and turn hidden files on or off. Notes, PDFs and books open in the Supernote's own reader; any other file shows its size and date, and its text when it is a text file (settings, sync ignore lists, logs). Files only reads: it never changes, moves or deletes anything. Folders the Supernote keeps private say so instead of looking empty.
