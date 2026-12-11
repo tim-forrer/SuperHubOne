@@ -2,7 +2,7 @@
 
 ## 1.3.0 (12 December 2026)
 
-- **Covers.** Recent pages, the Bookshelf and Favourites can show each notebook's cover, the first page of a PDF and the cover of an EPUB, instead of a note's last page. Switch it on in settings, under For every look → **File previews** → **Cover**. A note with no cover still shows its last page.
+- **Covers.** Recent pages, the Bookshelf and Favourites can show each notebook's cover, the first page of a PDF and the cover of an EPUB, instead of a note's last page. Switch it on in settings, under For every look → **File previews** → **Cover**. A note with no cover still shows its last page. Written by [Tim Forrer](https://github.com/tim-forrer). Thank you, Tim!
 - **Leave files and folders out of SuperSearch.** SuperSearch's Settings → **Choose files and folders…** lets you pick any file or folder (with everything in it) that should never show up in its results. Everything left out is listed at the top of its Settings with a **Put back** button.
 - **Page previews survive updates.** Installing a new version used to empty them all, so they had to be drawn again.
 - The hint on the Favourites page now points at the right place in settings.
