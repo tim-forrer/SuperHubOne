@@ -326,13 +326,14 @@ function RecentPages({g, S, nomad, thumbs, level, show = true}: {g: Geo; S: any;
 }
 
 // ---------------------------------------------------------------- the page
-export function DrawnHome({look, nomad, items, hour24, analog, recent, nonce, onBlock, onNewNote, onDay}: {
+export function DrawnHome({look, nomad, items, hour24, analog, recent, preferNoteCover, nonce, onBlock, onNewNote, onDay}: {
   look: DrawnLook;
   nomad: boolean;
   items: DockItem[];
   hour24: boolean;
   analog?: boolean;
   recent: boolean;
+  preferNoteCover: boolean;
   nonce: number;
   onBlock: (b: string) => void;
   onNewNote: (d: Extract<DockItem, {kind: 'create'}>) => void;
@@ -342,7 +343,7 @@ export function DrawnHome({look, nomad, items, hour24, analog, recent, nonce, on
   const {now, level} = useNow(nonce);
   const S = SPEC[look];
   const D = nomad ? S.nomad : S.manta;
-  const thumbs = useRecentThumbs(recent ? (nomad ? 3 : 5) : 0, nonce);
+  const thumbs = useRecentThumbs(recent ? (nomad ? 3 : 5) : 0, nonce, preferNoteCover, S.recent.frame !== 'list');
   const s = box.w ? Math.min(box.w / 600, box.h / 800) : 0;
   const g = useMemo(() => ({ox: (box.w - 600 * s) / 2, oy: (box.h - 800 * s) / 2, s}), [box.w, box.h, s]);
   const {time, ampm} = timeParts(now, hour24);

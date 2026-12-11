@@ -4,7 +4,7 @@
  * Favourites, Keywords...) render underneath it in App.tsx. Greyscale only.
  */
 import React, {useEffect, useState} from 'react';
-import {DeviceEventEmitter, Image, NativeModules, ScrollView, Text, TouchableOpacity, View} from 'react-native';
+import {AppState, DeviceEventEmitter, Image, NativeModules, ScrollView, Text, TouchableOpacity, View} from 'react-native';
 import {PluginFileAPI} from 'sn-plugin-lib';
 
 import {AnalogClock} from './analog';
@@ -433,6 +433,33 @@ async function pagePreview(path: string, mtime: number, page0 = -1): Promise<str
   }
 }
 
+const DOCUMENT_COVER_EXT = /\.(pdf|epub)$/i;
+
+function previewsAreVisible(): boolean {
+  // Some hosts have not reported their initial state when the dashboard mounts.
+  return AppState.currentState == null || AppState.currentState === 'active';
+}
+
+function usePreviewVisibility(): boolean {
+  const [visible, setVisible] = useState(previewsAreVisible);
+  useEffect(() => {
+    // The host can hide the dashboard without unmounting it.
+    const sub = AppState.addEventListener('change', state => setVisible(state === 'active'));
+    setVisible(previewsAreVisible());
+    return () => sub.remove();
+  }, []);
+  return visible;
+}
+
+async function fileCoverPreview(path: string, preferNoteCover: boolean): Promise<string | undefined> {
+  if (!preferNoteCover || (!/\.note$/i.test(path) && !DOCUMENT_COVER_EXT.test(path))) return undefined;
+  try {
+    return (await DashboardNative?.fileCoverThumbnail?.(path)) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function ago(ms: number): string {
   if (!ms) return '';
   const min = Math.round((Date.now() - ms) / 60000);
@@ -445,43 +472,64 @@ export function ago(ms: number): string {
 }
 
 /** The most recent notes and documents with their modified time, page previews filled in one at a time. */
-export function useRecentThumbs(count: number, nonce: number): Thumb[] | null {
-  const [items, setItems] = useState<Thumb[] | null>(null);
+export function useRecentThumbs(count: number, nonce: number, preferNoteCover: boolean, showImages = true): Thumb[] | null {
+  const [result, setResult] = useState<{preferNoteCover: boolean; items: Thumb[]} | null>(null);
   const tick = useRefreshTick();
+  const visible = usePreviewVisibility();
   useEffect(() => {
+    if (count <= 0 || !visible) return;
     let alive = true;
-    if (count <= 0) return;
+    const isCurrent = () => alive && previewsAreVisible();
     (async () => {
+      if (!isCurrent()) return;
       const paths = (await readRecent()).slice(0, count);
+      if (!isCurrent()) return;
       const base: Thumb[] = await Promise.all(paths.map(async p => ({path: p, mtime: await mtimeOf(p)})));
-      if (!alive) return;
-      setItems(prev => base.map(b => ({...b, png: prev?.find(x => x.path === b.path && x.mtime === b.mtime)?.png})));
+      if (!isCurrent()) return;
+      setResult(prev => ({
+        preferNoteCover,
+        items: base.map(b => ({
+          ...b,
+          png: showImages && prev?.preferNoteCover === preferNoteCover
+            ? prev.items.find(x => x.path === b.path && x.mtime === b.mtime)?.png
+            : undefined,
+        })),
+      }));
+      if (!showImages) return;
       // one at a time: rendering pages is heavy on the tablet
-      for (let i = 0; i < base.length; i++) {
-        const png = await pagePreview(base[i].path, base[i].mtime);
-        if (!alive) return;
-        if (png) setItems(cur => (cur ? cur.map(x => (x.path === base[i].path ? {...x, png} : x)) : cur));
+      for (const item of base) {
+        if (!isCurrent()) return;
+        let png = await fileCoverPreview(item.path, preferNoteCover);
+        if (!isCurrent()) return;
+        if (!png) png = await pagePreview(item.path, item.mtime);
+        if (!isCurrent()) return;
+        setResult(cur => {
+          if (cur?.preferNoteCover !== preferNoteCover) return cur;
+          const changed = (x: Thumb) => x.path === item.path && x.mtime === item.mtime && x.png !== png;
+          if (!cur.items.some(changed)) return cur;
+          return {...cur, items: cur.items.map(x => (changed(x) ? {...x, png} : x))};
+        });
       }
     })();
     return () => {
       alive = false;
     };
-  }, [count, nonce, tick]);
-  return items;
+  }, [count, nonce, tick, preferNoteCover, showImages, visible]);
+  return result?.preferNoteCover === preferNoteCover ? result.items : null;
 }
 
 /** The page preview inside a frame, or the file type while there is none. */
 export function ThumbFace({t, size = 34}: {t: Thumb; size?: number}) {
   return t.png ? (
-    <Image source={{uri: 'file://' + t.png}} style={{width: '100%', height: '100%'}} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
+    <Image source={{uri: 'file://' + t.png}} style={{width: '100%', height: '100%'}} resizeMode={DOCUMENT_COVER_EXT.test(t.path) ? 'contain' : 'cover'} resizeMethod="resize" fadeDuration={0} />
   ) : (
     <Text style={{fontSize: size, color: '#9a9a9a', fontWeight: '300'}}>{/\.pdf$/i.test(t.path) ? 'PDF' : /\.epub$/i.test(t.path) ? 'EPUB' : '…'}</Text>
   );
 }
 
 /** Pencil sketch's and Minimal's recent pages along the bottom of the home screen. */
-export function RecentStrip({count, nonce, font, look = 'minimal'}: {count: number; nonce: number; font?: string; look?: LookId}) {
-  const items = useRecentThumbs(count, nonce);
+export function RecentStrip({count, nonce, preferNoteCover, font, look = 'minimal'}: {count: number; nonce: number; preferNoteCover: boolean; font?: string; look?: LookId}) {
+  const items = useRecentThumbs(count, nonce, preferNoteCover);
   if (count <= 0) return null;
   const ff = font ? {fontFamily: font} : null;
   const pencil = look === 'pencil';
@@ -555,7 +603,7 @@ function CardGrid({cards, font, empty, s = 1, fitH}: {cards: Card[] | null; font
         <TouchableOpacity key={c.key} style={{width: '33.33%', padding: 8, marginBottom: 6, alignItems: 'center'}} onPress={c.onPress}>
           <View style={{...(coverH ? {height: coverH, width: coverH * 0.75} : {width: '100%'}), aspectRatio: 0.75, borderWidth: 1.5, borderColor: INK, borderRadius: 6, overflow: 'hidden', backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center'}}>
             {c.png ? (
-              <Image source={{uri: 'file://' + c.png}} style={{width: '100%', height: '100%'}} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
+              <Image source={{uri: 'file://' + c.png}} style={{width: '100%', height: '100%'}} resizeMode={DOCUMENT_COVER_EXT.test(c.path) ? 'contain' : 'cover'} resizeMethod="resize" fadeDuration={0} />
             ) : (
               <Text style={{fontSize: 34, color: '#9a9a9a'}}>{isFolder(c.path) ? '▤' : /\.pdf$/i.test(c.path) ? 'PDF' : /\.epub$/i.test(c.path) ? 'EPUB' : '…'}</Text>
             )}
@@ -639,15 +687,18 @@ export function StarredPages({folders, nonce, font, s = 1}: {folders: string[]; 
 }
 
 /** Supernote's own favourites (the ☆ in the file list), with page previews. */
-export function FavouritesPage({paths, nonce, font, s = 1}: {paths: string[]; nonce: number; font?: string; s?: number}) {
+export function FavouritesPage({paths, nonce, preferNoteCover, font, s = 1}: {paths: string[]; nonce: number; preferNoteCover: boolean; font?: string; s?: number}) {
   const [cards, setCards] = useState<Card[] | null>(null);
   const [err, setErr] = useState('');
   const tick = useRefreshTick();
-  const [alive] = useState(() => ({v: true}));
-  useEffect(() => () => void (alive.v = false), [alive]);
+  const visible = usePreviewVisibility();
   useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    const isCurrent = () => alive && previewsAreVisible();
     (async () => {
       try {
+        if (!isCurrent()) return;
         const out: Card[] = await Promise.all(
           paths.map(async p => {
             const mtime = await mtimeOf(p);
@@ -662,16 +713,29 @@ export function FavouritesPage({paths, nonce, font, s = 1}: {paths: string[]; no
             };
           }),
         );
-        if (alive.v) setCards(out);
+        if (!isCurrent()) return;
+        setErr('');
+        setCards(out);
+        for (const card of out) {
+          if (!isCurrent()) return;
+          if (isFolder(card.path)) continue;
+          let png = await fileCoverPreview(card.path, preferNoteCover);
+          if (!isCurrent()) return;
+          if (!png) png = await pagePreview(card.path, card.mtime, card.page0);
+          if (!isCurrent()) return;
+          if (png) setCards(cur => cur?.map(c => (c.key === card.key ? {...c, png} : c)) ?? null);
+        }
       } catch (e: any) {
-        if (alive.v) {
+        if (isCurrent()) {
           setErr(String(e?.message ?? e));
           setCards([]);
         }
       }
     })();
-  }, [nonce, tick, paths.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
-  usePreviews(cards, setCards, () => alive.v);
+    return () => {
+      alive = false;
+    };
+  }, [nonce, tick, preferNoteCover, visible, paths.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
   const n = cards?.length ?? 0;
   const [pageH, setPageH] = useState(0);
   const [headH, setHeadH] = useState(0);
@@ -720,8 +784,8 @@ interface Book {
 function Cover({b, font, s, k = 1}: {b: Book; font?: string; s: number; k?: number}) {
   const ff = font ? {fontFamily: font} : null;
   const t = Math.min(s, 1.0) * k;
-  if (isFolder(b.path) || DOC_EXT.test(b.path)) {
-    const folder = isFolder(b.path);
+  const folder = isFolder(b.path);
+  if (folder || (!b.png && DOC_EXT.test(b.path))) {
     return (
       <View style={{aspectRatio: 0.75, backgroundColor: folder ? '#5a5a5a' : '#3a3a3a', borderLeftWidth: 10 * Math.min(1, k + 0.2), borderColor: '#1e1e1e', padding: 16 * k, justifyContent: 'space-between'}}>
         <Text style={[{fontSize: 22 * t, fontWeight: '600', color: '#ffffff', lineHeight: 28 * t}, ff]} numberOfLines={6}>
@@ -734,7 +798,7 @@ function Cover({b, font, s, k = 1}: {b: Book; font?: string; s: number; k?: numb
   return (
     <View style={{aspectRatio: 0.75, backgroundColor: '#ffffff', borderWidth: 1.5, borderColor: '#444444', overflow: 'hidden', alignItems: 'center', justifyContent: 'center'}}>
       {b.png ? (
-        <Image source={{uri: 'file://' + b.png}} style={{width: '100%', height: '100%'}} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
+        <Image source={{uri: 'file://' + b.png}} style={{width: '100%', height: '100%'}} resizeMode={DOCUMENT_COVER_EXT.test(b.path) ? 'contain' : 'cover'} resizeMethod="resize" fadeDuration={0} />
       ) : (
         <Text style={[{fontSize: 18 * s, color: GREY, padding: 10, textAlign: 'center'}, ff]}>{noteTitle(b.path)}</Text>
       )}
@@ -790,43 +854,52 @@ async function booksFor(kind: ShelfKind, favPaths: string[], starFolders: string
 }
 
 /** The Bookshelf page: the shelves the user chose in settings, in their order. */
-export function RecentShelves({shelves, favPaths, starFolders, nonce, font, s = 1}: {shelves: ShelfKind[]; favPaths: string[]; starFolders: string[]; nonce: number; font?: string; s?: number}) {
+export function RecentShelves({shelves, favPaths, starFolders, nonce, preferNoteCover, font, s = 1}: {shelves: ShelfKind[]; favPaths: string[]; starFolders: string[]; nonce: number; preferNoteCover: boolean; font?: string; s?: number}) {
   const [books, setBooks] = useState<Record<number, Book[] | null>>({});
   const tick = useRefreshTick();
+  const visible = usePreviewVisibility();
   useEffect(() => {
+    if (!visible) return;
     let alive = true;
+    const isCurrent = () => alive && previewsAreVisible();
     const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       return Promise.race([p, new Promise<T>(r => (timer = setTimeout(() => r(fallback), ms)))]).finally(() => clearTimeout(timer));
     };
-    (async () => {
-      // each shelf loads on its own, so one slow source can't hold up the others...
-      const lists = await Promise.all(
-        shelves.map(async (k, i) => {
-          let list: Book[] = [];
-          try {
-            list = await withTimeout(booksFor(k, favPaths, starFolders), 15000, [] as Book[]);
-          } catch (e: any) {
-            log(`shelf ${k} failed: ${e?.message}`);
-          }
-          log(`shelf ${k}: ${list.length} covers`);
-          if (alive) setBooks(cur => ({...cur, [i]: list}));
-          return list;
-        }),
-      );
-      // ...then the page previews, one at a time across all shelves: rendering pages is heavy on the tablet
-      for (let i = 0; i < lists.length; i++)
-        for (const b of lists[i]) {
-          if (!alive) return;
-          if (isFolder(b.path) || DOC_EXT.test(b.path)) continue;
-          const png = await withTimeout(pagePreview(b.path, b.mtime, b.page0), 10000, undefined);
-          if (alive && png) setBooks(cur => ({...cur, [i]: (cur[i] ?? []).map(x => (x.key === b.key ? {...x, png} : x))}));
-        }
-    })();
+    const fillPreviews = async (kind: ShelfKind, index: number, list: Book[]) => {
+      for (const b of list) {
+        if (!isCurrent()) return;
+        if (isFolder(b.path)) continue;
+        const documentCover = DOCUMENT_COVER_EXT.test(b.path);
+        if (DOC_EXT.test(b.path) && (!preferNoteCover || !documentCover)) continue;
+        let png = kind === 'starred' ? undefined : await fileCoverPreview(b.path, preferNoteCover);
+        if (!isCurrent()) return;
+        // Only the legacy SDK renderer needs a timeout. The cover worker can
+        // finish slowly and still supply the preview without queuing the next job.
+        if (!png && !documentCover) png = await withTimeout(pagePreview(b.path, b.mtime, b.page0), 10000, undefined);
+        if (!isCurrent()) return;
+        if (png) setBooks(cur => ({...cur, [index]: (cur[index] ?? []).map(x => (x.key === b.key ? {...x, png} : x))}));
+      }
+    };
+    // Each shelf feeds its files to one serial render queue as soon as they are listed.
+    let queue = Promise.resolve();
+    shelves.forEach(async (kind, index) => {
+      if (!isCurrent()) return;
+      let list: Book[] = [];
+      try {
+        list = await withTimeout(booksFor(kind, favPaths, starFolders), 15000, [] as Book[]);
+      } catch (e: any) {
+        log(`shelf ${kind} failed: ${e?.message}`);
+      }
+      if (!isCurrent()) return;
+      log(`shelf ${kind}: ${list.length} covers`);
+      setBooks(cur => ({...cur, [index]: list}));
+      queue = queue.then(() => fillPreviews(kind, index, list)).catch(e => log(`shelf ${kind} preview failed: ${e?.message}`));
+    });
     return () => {
       alive = false;
     };
-  }, [nonce, tick, shelves.join('|'), favPaths.join('|'), starFolders.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nonce, tick, preferNoteCover, visible, shelves.join('|'), favPaths.join('|'), starFolders.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
   const ff = font ? {fontFamily: font} : null;
   // Size the covers to the screen: as wide as five across allows, but no taller than lets every
   // shelf fit without scrolling (on a Nomad the third shelf used to sit below the screen).

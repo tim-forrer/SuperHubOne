@@ -8,18 +8,22 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.pdf.PdfRenderer;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.StatFs;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -40,7 +44,24 @@ import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Native bridge for the Dashboard plugin:
@@ -490,6 +511,331 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
         int b0 = f.read(), b1 = f.read(), b2 = f.read(), b3 = f.read();
         if ((b0 | b1 | b2 | b3) < 0) throw new java.io.EOFException();
         return (b0 & 0xffL) | ((b1 & 0xffL) << 8) | ((b2 & 0xffL) << 16) | ((b3 & 0xffL) << 24);
+    }
+
+    private static final Pattern NOTE_COVER = Pattern.compile("<COVER_([12]):(\\d+)>");
+    private static final int MAX_NOTE_FOOTER_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_COVER_IMAGE_BYTES = 16 * 1024 * 1024;
+    private static final int COVER_THUMB_SIZE = 480;
+    private static final int MAX_COVER_QUEUE = 12;
+    private static final int MAX_COVER_WAITERS_PER_PATH = 8;
+    private static final int MAX_COVER_MISSES = 64;
+    private static final long COVER_MISS_TTL_MS = 2 * 60_000L;
+    private static final int MAX_CACHED_COVERS = 96;
+    private static final long MAX_COVER_CACHE_BYTES = 24 * 1024 * 1024L;
+    private static final long COVER_CACHE_SCAN_BYTES = 4 * 1024 * 1024L;
+    private static final int COVER_CACHE_SCAN_WRITES = 8;
+    private static final long COVER_CACHE_SCAN_MS = 5 * 60_000L;
+
+    private final Object coverRequestsLock = new Object();
+    private final Map<String, List<Promise>> coverRequests = new HashMap<>();
+    private final ThreadPoolExecutor coverWorker = newCoverWorker();
+    private volatile boolean coverWorkerClosed;
+
+    // Only the cover worker touches these counters and the miss cache.
+    private final LinkedHashMap<String, CoverMiss> coverMisses = new LinkedHashMap<>(16, 0.75f, true);
+    private long lastCoverCacheScan = -1;
+    private int coverWritesSinceScan;
+    private long coverBytesSinceScan;
+
+    private static final class CoverMiss {
+        final long modified;
+        final long length;
+        final long expiresAt;
+
+        CoverMiss(long modified, long length, long expiresAt) {
+            this.modified = modified;
+            this.length = length;
+            this.expiresAt = expiresAt;
+        }
+    }
+
+    private static final class CachedCover {
+        final File file;
+        final long size;
+        final long lastUsed;
+
+        CachedCover(File file, long lastUsed) {
+            this.file = file;
+            this.size = file.length();
+            this.lastUsed = lastUsed;
+        }
+    }
+
+    private static ThreadPoolExecutor newCoverWorker() {
+        ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(MAX_COVER_QUEUE),
+                task -> new Thread(task, "SuperHubOne covers"));
+        worker.allowCoreThreadTimeOut(true);
+        return worker;
+    }
+
+    /** Load a thumbnail for a notebook, PDF or EPUB. A missing thumbnail leaves the usual preview. */
+    @ReactMethod
+    public void fileCoverThumbnail(String path, Promise promise) {
+        synchronized (coverRequestsLock) {
+            if (!coverWorkerClosed && path != null) {
+                List<Promise> pending = coverRequests.get(path);
+                if (pending == null) {
+                    pending = new ArrayList<>();
+                    pending.add(promise);
+                    coverRequests.put(path, pending);
+                    try {
+                        coverWorker.execute(() -> renderRequestedCover(path));
+                        return;
+                    } catch (RejectedExecutionException ignored) {
+                        coverRequests.remove(path);
+                    }
+                } else if (pending.size() < MAX_COVER_WAITERS_PER_PATH) {
+                    pending.add(promise);
+                    return;
+                }
+            }
+        }
+        promise.resolve(null);
+    }
+
+    private void renderRequestedCover(String path) {
+        String result = null;
+        try {
+            if (!coverWorkerClosed) result = cacheFileCover(path);
+        } catch (IOException | RuntimeException | OutOfMemoryError ignored) {
+            // Fall back for this request. An exception does not mean the file has no cover.
+        } finally {
+            List<Promise> pending;
+            synchronized (coverRequestsLock) {
+                pending = coverRequests.remove(path);
+            }
+            resolveCoverRequests(pending, coverWorkerClosed ? null : result);
+        }
+    }
+
+    private static void resolveCoverRequests(List<Promise> pending, String result) {
+        if (pending == null) return;
+        for (Promise promise : pending) {
+            try {
+                promise.resolve(result);
+            } catch (RuntimeException ignored) {
+                // The bridge can be gone during invalidation. Continue settling other requests.
+            }
+        }
+    }
+
+    private void closeCoverWorker() {
+        List<Promise> cancelled = new ArrayList<>();
+        synchronized (coverRequestsLock) {
+            coverWorkerClosed = true;
+            coverWorker.shutdownNow();
+            for (List<Promise> pending : coverRequests.values()) cancelled.addAll(pending);
+            coverRequests.clear();
+        }
+        resolveCoverRequests(cancelled, null);
+    }
+
+    private String cacheFileCover(String path) throws IOException {
+        String lowerPath = path.toLowerCase(Locale.ROOT);
+        boolean noteFile = lowerPath.endsWith(".note");
+        boolean pdf = lowerPath.endsWith(".pdf");
+        if (!noteFile && !pdf && !lowerPath.endsWith(".epub")) return null;
+        File source = new File(path);
+        File dir = new File(getReactApplicationContext().getCacheDir(), "superhubone-covers");
+        String prefix = UUID.nameUUIDFromBytes(path.getBytes(StandardCharsets.UTF_8)).toString() + "-";
+        long modified;
+        long length;
+        File out;
+        long cachedSize;
+        boolean knownMiss;
+        byte[] noteImage = null;
+        // Open the source before serving a cached cover so the existing file read permission applies.
+        try (RandomAccessFile file = new RandomAccessFile(source, "r")) {
+            modified = source.lastModified();
+            length = file.length();
+            out = new File(dir, prefix + modified + "-" + length + ".png");
+            cachedSize = out.isFile() ? out.length() : 0;
+            knownMiss = cachedSize == 0 && knownCoverMiss(path, modified, length);
+            if (noteFile && cachedSize == 0 && !knownMiss) noteImage = readNoteCover(file, length);
+        }
+        if (cachedSize > 0) {
+            maintainCoverCache(dir, out, 0);
+            return out.getAbsolutePath();
+        }
+        maintainCoverCache(dir, null, 0);
+        if (knownMiss || coverWorkerClosed || (!dir.isDirectory() && !dir.mkdirs())) return null;
+
+        Bitmap bitmap;
+        if (noteFile) {
+            bitmap = decodeCoverImage(noteImage);
+        } else if (pdf) {
+            bitmap = renderPdfCover(source);
+        } else {
+            bitmap = EpubCover.readImage(source, MAX_COVER_IMAGE_BYTES, DashboardNativeModule::decodeCoverImage);
+        }
+        if (bitmap == null) {
+            if (!coverWorkerClosed && modified > 0 &&
+                    source.lastModified() == modified && source.length() == length) {
+                rememberCoverMiss(path, modified, length);
+            }
+            return null;
+        }
+
+        File temp = null;
+        try {
+            if (coverWorkerClosed) return null;
+            temp = File.createTempFile("cover-", ".tmp", dir);
+            try (FileOutputStream stream = new FileOutputStream(temp)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) return null;
+            }
+            if (coverWorkerClosed || source.lastModified() != modified || source.length() != length) return null;
+            if (!temp.renameTo(out)) return null;
+        } finally {
+            bitmap.recycle();
+            if (temp != null) temp.delete();
+        }
+        coverMisses.remove(path);
+        maintainCoverCache(dir, out, out.length());
+        return out.getAbsolutePath();
+    }
+
+    private boolean knownCoverMiss(String path, long modified, long length) {
+        CoverMiss miss = coverMisses.get(path);
+        if (miss == null) return false;
+        if (miss.modified == modified && miss.length == length &&
+                SystemClock.elapsedRealtime() < miss.expiresAt) return true;
+        coverMisses.remove(path);
+        return false;
+    }
+
+    private void rememberCoverMiss(String path, long modified, long length) {
+        coverMisses.put(path, new CoverMiss(modified, length, SystemClock.elapsedRealtime() + COVER_MISS_TTL_MS));
+        if (coverMisses.size() > MAX_COVER_MISSES) {
+            coverMisses.remove(coverMisses.keySet().iterator().next());
+        }
+    }
+
+    private void maintainCoverCache(File dir, File keep, long writtenBytes) {
+        try {
+            long wallTime = System.currentTimeMillis();
+            if (keep != null && writtenBytes == 0 && wallTime - keep.lastModified() >= 60_000L) {
+                keep.setLastModified(wallTime);
+            }
+            if (writtenBytes > 0) {
+                coverWritesSinceScan++;
+                coverBytesSinceScan += writtenBytes;
+            }
+            long now = SystemClock.elapsedRealtime();
+            // Trim on first use, then periodically or once enough new covers have accumulated.
+            if (lastCoverCacheScan >= 0 && now - lastCoverCacheScan < COVER_CACHE_SCAN_MS &&
+                    coverWritesSinceScan < COVER_CACHE_SCAN_WRITES &&
+                    coverBytesSinceScan < COVER_CACHE_SCAN_BYTES) return;
+            lastCoverCacheScan = now;
+            coverWritesSinceScan = 0;
+            coverBytesSinceScan = 0;
+
+            File[] files = dir.listFiles((parent, name) -> name.endsWith(".png") || name.endsWith(".tmp"));
+            if (files == null) return;
+            List<CachedCover> cached = new ArrayList<>();
+            long totalBytes = 0;
+            for (File file : files) {
+                if (!file.isFile()) continue;
+                long lastUsed = file.lastModified();
+                if (file.getName().endsWith(".tmp")) {
+                    // A previous process can leave a temporary file behind after a crash.
+                    if (wallTime - lastUsed > 60 * 60_000L) file.delete();
+                    continue;
+                }
+                CachedCover cover = new CachedCover(file, lastUsed);
+                cached.add(cover);
+                totalBytes += cover.size;
+            }
+            int remaining = cached.size();
+            if (remaining <= MAX_CACHED_COVERS && totalBytes <= MAX_COVER_CACHE_BYTES) return;
+            cached.sort(Comparator.comparingLong(cover -> cover.lastUsed));
+            for (CachedCover cover : cached) {
+                if (remaining <= MAX_CACHED_COVERS && totalBytes <= MAX_COVER_CACHE_BYTES) break;
+                if (!cover.file.equals(keep) && cover.file.delete()) {
+                    totalBytes -= cover.size;
+                    remaining--;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Cache cleanup is best effort and must not hide a usable cover.
+        }
+    }
+
+    private static Bitmap decodeCoverImage(byte[] image) {
+        if (image == null) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(image, 0, image.length, options);
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null;
+        int longest = Math.max(options.outWidth, options.outHeight);
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = 1;
+        while (longest / options.inSampleSize > COVER_THUMB_SIZE * 2) {
+            options.inSampleSize *= 2;
+        }
+        Bitmap bitmap = BitmapFactory.decodeByteArray(image, 0, image.length, options);
+        if (bitmap == null) return null;
+        longest = Math.max(bitmap.getWidth(), bitmap.getHeight());
+        if (longest <= COVER_THUMB_SIZE) return bitmap;
+
+        float scale = (float) COVER_THUMB_SIZE / longest;
+        int width = Math.max(1, Math.round(bitmap.getWidth() * scale));
+        int height = Math.max(1, Math.round(bitmap.getHeight() * scale));
+        try {
+            return Bitmap.createScaledBitmap(bitmap, width, height, true);
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private static Bitmap renderPdfCover(File source) throws IOException {
+        try (ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY);
+             PdfRenderer renderer = new PdfRenderer(descriptor)) {
+            if (renderer.getPageCount() == 0) return null;
+            try (PdfRenderer.Page page = renderer.openPage(0)) {
+                float scale = (float) COVER_THUMB_SIZE / Math.max(page.getWidth(), page.getHeight());
+                int width = Math.max(1, Math.round(page.getWidth() * scale));
+                int height = Math.max(1, Math.round(page.getHeight() * scale));
+                Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                try {
+                    bitmap.eraseColor(Color.WHITE);
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    return bitmap;
+                } catch (RuntimeException | OutOfMemoryError e) {
+                    bitmap.recycle();
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private static byte[] readNoteCover(RandomAccessFile note, long length) throws IOException {
+        if (length < 32 || note.readInt() != 0x6e6f7465) return null; // "note"
+        long tail = length - 4;
+        note.seek(tail);
+        long footer = readLE32(note);
+        if (footer < 4 || footer > tail - 4) return null;
+        note.seek(footer);
+        long footerSize = readLE32(note);
+        if (footerSize == 0 || footerSize > MAX_NOTE_FOOTER_BYTES || footerSize > tail - footer - 4) return null;
+        byte[] metadata = new byte[(int) footerSize];
+        note.readFully(metadata);
+
+        // X-series files can use either slot. Prefer COVER_2 when present, even if cleared.
+        long offset = 0;
+        Matcher cover = NOTE_COVER.matcher(new String(metadata, StandardCharsets.UTF_8));
+        while (cover.find()) {
+            offset = Long.parseLong(cover.group(2));
+            if ("2".equals(cover.group(1))) break;
+        }
+        if (offset < 4 || offset > footer - 4) return null;
+        note.seek(offset);
+        long coverSize = readLE32(note);
+        if (coverSize == 0 || coverSize > MAX_COVER_IMAGE_BYTES || coverSize > footer - offset - 4) return null;
+        byte[] image = new byte[(int) coverSize];
+        note.readFully(image);
+        return image;
     }
 
     /** Whether an absolute path exists (used before recreating a Picture's backing PNG). */
@@ -1323,6 +1669,7 @@ public class DashboardNativeModule extends ReactContextBaseJavaModule {
 
     @Override
     public void invalidate() {
+        closeCoverWorker();
         if (rotationListener != null) {
             try {
                 ((android.hardware.display.DisplayManager) getReactApplicationContext()
