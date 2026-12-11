@@ -915,7 +915,7 @@ export function HubSettings(): React.JSX.Element {
               </View>
             </Card>
 
-            <Card title="File Previews" note="Choose how files appear in Recent and Bookshelf. Cover mode shows page 1 for PDFs.">
+            <Card title="File Previews" note="Choose how files appear in Recent, Bookshelf, and Favourites. Cover mode shows page 1 for PDFs.">
               <Choice
                 options={[{v: 'last', label: 'Last page/Filename'}, {v: 'cover', label: 'Use covers'}]}
                 value={home.preferNoteCover ? 'cover' : 'last'}

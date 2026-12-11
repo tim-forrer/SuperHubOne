@@ -603,7 +603,7 @@ function CardGrid({cards, font, empty, s = 1, fitH}: {cards: Card[] | null; font
         <TouchableOpacity key={c.key} style={{width: '33.33%', padding: 8, marginBottom: 6, alignItems: 'center'}} onPress={c.onPress}>
           <View style={{...(coverH ? {height: coverH, width: coverH * 0.75} : {width: '100%'}), aspectRatio: 0.75, borderWidth: 1.5, borderColor: INK, borderRadius: 6, overflow: 'hidden', backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center'}}>
             {c.png ? (
-              <Image source={{uri: 'file://' + c.png}} style={{width: '100%', height: '100%'}} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
+              <Image source={{uri: 'file://' + c.png}} style={{width: '100%', height: '100%'}} resizeMode={DOCUMENT_COVER_EXT.test(c.path) ? 'contain' : 'cover'} resizeMethod="resize" fadeDuration={0} />
             ) : (
               <Text style={{fontSize: 34, color: '#9a9a9a'}}>{isFolder(c.path) ? '▤' : /\.pdf$/i.test(c.path) ? 'PDF' : /\.epub$/i.test(c.path) ? 'EPUB' : '…'}</Text>
             )}
@@ -687,15 +687,18 @@ export function StarredPages({folders, nonce, font, s = 1}: {folders: string[]; 
 }
 
 /** Supernote's own favourites (the ☆ in the file list), with page previews. */
-export function FavouritesPage({paths, nonce, font, s = 1}: {paths: string[]; nonce: number; font?: string; s?: number}) {
+export function FavouritesPage({paths, nonce, preferNoteCover, font, s = 1}: {paths: string[]; nonce: number; preferNoteCover: boolean; font?: string; s?: number}) {
   const [cards, setCards] = useState<Card[] | null>(null);
   const [err, setErr] = useState('');
   const tick = useRefreshTick();
-  const [alive] = useState(() => ({v: true}));
-  useEffect(() => () => void (alive.v = false), [alive]);
+  const visible = usePreviewVisibility();
   useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    const isCurrent = () => alive && previewsAreVisible();
     (async () => {
       try {
+        if (!isCurrent()) return;
         const out: Card[] = await Promise.all(
           paths.map(async p => {
             const mtime = await mtimeOf(p);
@@ -710,16 +713,29 @@ export function FavouritesPage({paths, nonce, font, s = 1}: {paths: string[]; no
             };
           }),
         );
-        if (alive.v) setCards(out);
+        if (!isCurrent()) return;
+        setErr('');
+        setCards(out);
+        for (const card of out) {
+          if (!isCurrent()) return;
+          if (isFolder(card.path)) continue;
+          let png = await fileCoverPreview(card.path, preferNoteCover);
+          if (!isCurrent()) return;
+          if (!png) png = await pagePreview(card.path, card.mtime, card.page0);
+          if (!isCurrent()) return;
+          if (png) setCards(cur => cur?.map(c => (c.key === card.key ? {...c, png} : c)) ?? null);
+        }
       } catch (e: any) {
-        if (alive.v) {
+        if (isCurrent()) {
           setErr(String(e?.message ?? e));
           setCards([]);
         }
       }
     })();
-  }, [nonce, tick, paths.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
-  usePreviews(cards, setCards, () => alive.v);
+    return () => {
+      alive = false;
+    };
+  }, [nonce, tick, preferNoteCover, visible, paths.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
   const n = cards?.length ?? 0;
   const [pageH, setPageH] = useState(0);
   const [headH, setHeadH] = useState(0);
@@ -856,7 +872,7 @@ export function RecentShelves({shelves, favPaths, starFolders, nonce, preferNote
         if (isFolder(b.path)) continue;
         const documentCover = DOCUMENT_COVER_EXT.test(b.path);
         if (DOC_EXT.test(b.path) && (!preferNoteCover || !documentCover)) continue;
-        let png = kind === 'notes' || documentCover ? await fileCoverPreview(b.path, preferNoteCover) : undefined;
+        let png = kind === 'starred' ? undefined : await fileCoverPreview(b.path, preferNoteCover);
         if (!isCurrent()) return;
         // Only the legacy SDK renderer needs a timeout. The cover worker can
         // finish slowly and still supply the preview without queuing the next job.

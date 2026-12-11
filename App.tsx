@@ -332,7 +332,7 @@ function DashboardScreen(): React.JSX.Element {
         />
       )}
       {cfg && page === 'files' && <FilesPage font={fontFamily} s={ts.s} />}
-      {cfg && page === 'favourites' && <FavouritesPage paths={favPaths} nonce={nonce} font={fontFamily} s={ts.s} />}
+      {cfg && page === 'favourites' && <FavouritesPage paths={favPaths} nonce={nonce} preferNoteCover={cfg.home.preferNoteCover} font={fontFamily} s={ts.s} />}
       {cfg && !page && focused && (
         <ScrollView style={{flex: 1}}>
           <View style={{paddingHorizontal: 4}}>{renderZone(focused, focus!, 1)}</View>
