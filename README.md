@@ -58,7 +58,7 @@ Recent pages, the Bookshelf and Favourites show each notebook's last page. Setti
 
 ### Files, a file manager
 
-Point a button at **Files** to browse everything on the Supernote, hidden files and folders (names starting with a dot) included, which the Supernote's own file manager never shows. Switch between Internal storage, an SD card and the whole system, go up a folder, sort by name, newest or largest, and turn hidden files on or off. Notes, PDFs and books open in the Supernote's own reader; any other file shows its size and date, and its text when it is a text file (settings, sync ignore lists, logs). Files only reads: it never changes, moves or deletes anything. Folders the Supernote keeps private say so instead of looking empty.
+Point a button at **Files** for a peek at the Supernote's folders. Don't expect much: the Supernote lets plugins look inside only Note, Document, MyStyle, EXPORT, INBOX and SCREENSHOT, so for every other folder on the tablet you see its name, with a lock, and nothing more. Inside those six it shows everything, hidden files and folders (names starting with a dot) included, which the Supernote's own file manager leaves out. Switch between Internal storage and an SD card, sort by name, newest or largest, and turn hidden files on or off. Notes, PDFs and books open in the Supernote's own reader; any other file shows its size and date, and its text when it is a text file. Files only reads: it never changes, moves or deletes anything.
 
 ### SuperSearch, built in
 

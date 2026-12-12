@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.2 (12 December 2026)
+
+- **Files is clear about locked folders.** The Supernote lets plugins look inside only six folders (Note, Document, MyStyle, EXPORT, INBOX and SCREENSHOT). Every other folder, and the whole system, used to look empty; they now show a lock and say that Supernote doesn't let plugins in. The Whole system button is gone, since nothing in it can be opened.
+
 ## 1.3.1 (12 December 2026)
 
 - **No more endless "loading…".** Opened over some notes or documents, SuperHubOne could stay on "loading…" for good, because it waited for the Supernote to say which file was open and sometimes no answer came. It now waits at most a second and a half, then carries on.

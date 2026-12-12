@@ -113,7 +113,7 @@ const PAGES: {v: string; label: string; note: string}[] = [
   {v: 'keywords', label: 'Keywords', note: 'the keywords in your notes'},
   {v: 'search', label: 'Search', note: 'search names, keywords and headings'},
   {v: 'supersearch', label: 'SuperSearch', note: 'also your handwriting, text boxes and writing on PDFs, and what you wrote on any day'},
-  {v: 'files', label: 'Files', note: 'a file manager: every file and folder, hidden ones included, on the Supernote, an SD card or the whole system (read only)'},
+  {v: 'files', label: 'Files', note: "doesn't do much: Supernote only lets plugins into Note, Document, MyStyle, EXPORT, INBOX and SCREENSHOT, so you can see which other folders are on the tablet but not what's in them (read only)"},
   {v: 'clips', label: 'Note Clips', note: 'snippets you lassoed and clipped'},
   {v: 'todo', label: 'To-do', note: 'tasks you captured from notes'},
   {v: 'recent', label: 'Bookshelf', note: 'three shelves you choose: recent notes, recent reading, favourites, starred pages'},

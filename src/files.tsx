@@ -1,9 +1,13 @@
 /**
  * Files: a file manager page, like SuperSearch a page a button can open.
  * Shows every file and folder, hidden (dot) ones included, on the Supernote's
- * own storage, an SD card, or the whole system from "/". It only reads: it
- * opens notes and documents, shows text files inside the page, and never
- * changes, moves or deletes anything.
+ * own storage or an SD card. It only reads: it opens notes and documents, shows
+ * text files inside the page, and never changes, moves or deletes anything.
+ *
+ * The firmware lets a plugin look inside only six folders of the internal
+ * storage (Note, Document, MyStyle, EXPORT, INBOX, SCREENSHOT; Chauvet's
+ * android.os.PluginSecurityManager whitelist) and nothing of the system, so the
+ * others are shown as locked rather than as empty.
  */
 import React, {useEffect, useState} from 'react';
 import {FlatList, NativeModules, ScrollView, Text, TouchableOpacity, View} from 'react-native';
@@ -15,7 +19,14 @@ const {DashboardNative} = NativeModules;
 const INK = '#000000';
 const GREY = '#6b6b6b';
 const HAIR = '#c8c8c8';
-const SYSTEM = '/';
+/** The internal-storage folders the firmware lets a plugin into. */
+const OPEN_TO_PLUGINS = ['Note', 'Document', 'MyStyle', 'EXPORT', 'INBOX', 'SCREENSHOT'];
+/** Internal storage outside those six folders: the firmware turns a plugin away. */
+function lockedToPlugins(path: string): boolean {
+  if (!path.startsWith(INTERNAL_ROOT + '/')) return false;
+  const top = path.substring(INTERNAL_ROOT.length + 1).split('/')[0];
+  return !OPEN_TO_PLUGINS.includes(top);
+}
 /** What the Supernote's own readers open: a tap opens these there. */
 const OPENABLE = /\.(note|pdf|epub|cbz|fb2|xps|txt|doc|docx|mark)$/i;
 const PEEK = 96 * 1024; // the most of a text file shown in the page
@@ -57,8 +68,8 @@ function when(ms: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-const parentOf = (p: string) => (p === SYSTEM ? SYSTEM : p.substring(0, p.lastIndexOf('/')) || SYSTEM);
-const glyph = (e: Entry) => (e.isDir ? (e.link ? '⤷' : '📁') : /\.pdf$/i.test(e.name) ? '📕' : /\.epub$/i.test(e.name) ? '📗' : /\.note$/i.test(e.name) ? '✎' : '📄');
+const parentOf = (p: string) => p.substring(0, p.lastIndexOf('/')) || '/';
+const glyph = (e: Entry) => (e.isDir ? (e.link ? '⤷' : lockedToPlugins(e.path) ? '🔒' : '📁') : /\.pdf$/i.test(e.name) ? '📕' : /\.epub$/i.test(e.name) ? '📗' : /\.note$/i.test(e.name) ? '✎' : '📄');
 
 function sorted(list: Entry[], sort: Sort): Entry[] {
   const byName = (a: Entry, b: Entry) => a.name.localeCompare(b.name, undefined, {sensitivity: 'base', numeric: true});
@@ -131,6 +142,11 @@ export function FilesPage({font, s = 1}: {font?: string; s?: number}) {
     setItems(null);
     setFile(null);
     try {
+      if (lockedToPlugins(d)) {
+        setOk(false);
+        setItems([]);
+        return;
+      }
       const r: any = await DashboardNative.listDirDetailed(d);
       setOk(!!r?.ok);
       setItems(r?.items ?? []);
@@ -150,7 +166,9 @@ export function FilesPage({font, s = 1}: {font?: string; s?: number}) {
   const hiddenCount = all.filter(e => e.hidden).length;
   const shown = sorted(showHidden ? all : all.filter(e => !e.hidden), sort);
   const onStorage = dir.startsWith('/storage/');
-  const place = roots.find(r => dir === r.root || dir.startsWith(r.root + '/'))?.root ?? SYSTEM;
+  const locked = lockedToPlugins(dir);
+  const place = roots.find(r => dir === r.root || dir.startsWith(r.root + '/'))?.root;
+  const atRoot = !place || dir === place;
   const tap = (e: Entry) => {
     if (e.isDir) load(e.path);
     else if (/\.(note|pdf|epub|cbz|fb2|xps|doc|docx)$/i.test(e.name)) void openFile(e.path, 0);
@@ -176,19 +194,20 @@ export function FilesPage({font, s = 1}: {font?: string; s?: number}) {
         <Text style={[{fontSize: 16 * s, color: GREY, marginTop: 2}, ff]}>
           {items === null
             ? 'loading…'
-            : !ok
-              ? "This folder can't be read from here."
-              : `${shown.length} item${shown.length === 1 ? '' : 's'}${hiddenCount ? ` · ${hiddenCount} hidden${showHidden ? ', shown in grey' : ', not shown'}` : ''} · read only, nothing is changed`}
+            : locked
+              ? "Supernote doesn't let plugins look inside this folder."
+              : !ok
+                ? "This folder can't be read from here."
+                : `${shown.length} item${shown.length === 1 ? '' : 's'}${hiddenCount ? ` · ${hiddenCount} hidden${showHidden ? ', shown in grey' : ', not shown'}` : ''} · read only, nothing is changed`}
         </Text>
       </View>
       <View style={{flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 8, paddingTop: 10}}>
         {roots.map(r => (
           <Chip key={r.root} label={r.label} on={place === r.root} onPress={() => load(r.root)} s={s} />
         ))}
-        <Chip label="Whole system" on={place === SYSTEM} onPress={() => load(SYSTEM)} s={s} />
       </View>
       <View style={{flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 8}}>
-        <Chip label="⬆  Up" disabled={dir === SYSTEM} onPress={() => load(parentOf(dir))} s={s} />
+        <Chip label="⬆  Up" disabled={atRoot} onPress={() => load(parentOf(dir))} s={s} />
         <Chip label={showHidden ? 'Hidden files: shown' : 'Hidden files: not shown'} on={showHidden} onPress={toggleHidden} s={s} />
         <Chip label={`Sort: ${SORT_LABEL[sort]}`} onPress={nextSort} s={s} />
         {onStorage && ok && <Chip label="Open in Supernote Files" onPress={() => void openFolder(dir)} s={s} />}
@@ -208,7 +227,7 @@ export function FilesPage({font, s = 1}: {font?: string; s?: number}) {
                 {e.name}
               </Text>
               <Text style={[{fontSize: 15.5 * s, color: GREY}, ff]} numberOfLines={1}>
-                {[e.isDir ? (e.link ? 'linked folder' : 'folder') : bytes(e.size), when(e.mtime), e.hidden ? 'hidden' : '', e.readable ? '' : 'not readable'].filter(Boolean).join(' · ')}
+                {[e.isDir ? (e.link ? 'linked folder' : lockedToPlugins(e.path) ? 'folder · locked to plugins' : 'folder') : bytes(e.size), when(e.mtime), e.hidden ? 'hidden' : '', e.readable ? '' : 'not readable'].filter(Boolean).join(' · ')}
               </Text>
             </View>
           </TouchableOpacity>
