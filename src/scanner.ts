@@ -394,6 +394,16 @@ async function ensureScanned(
   return cache;
 }
 
+/** The file open behind the plugin, or null. Outside a note (and sometimes inside one) the SDK
+ *  call never answers, so it gets 1.5 s: anything awaiting it must never hang the open. */
+async function currentFilePath(): Promise<string | null> {
+  try {
+    return unwrap<string>(await Promise.race([PluginCommAPI.getCurrentFilePath(), new Promise<any>(r => setTimeout(() => r(null), 1500))])) || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Flush the note currently open in the editor (if it's a .note inside `roots`)
  * so a scan picks up stars/keywords on the page shown underneath, without the
@@ -405,7 +415,7 @@ async function ensureScanned(
  */
 export async function flushCurrentNote(roots: string[]): Promise<string | null> {
   try {
-    const path = unwrap<string>(await PluginCommAPI.getCurrentFilePath());
+    const path = await currentFilePath();
     if (!path || !/\.note$/i.test(path)) return null;
     const inScope =
       !roots.length ||
@@ -553,8 +563,7 @@ async function walkRecentFiles(): Promise<string[]> {
   // only viewed fell straight back out of Recent as soon as another was opened.
   const opened = await loadOpened();
   try {
-    // outside a note this SDK call may never answer: give it a moment, then carry on
-    const cur = unwrap<string>(await Promise.race([PluginCommAPI.getCurrentFilePath(), new Promise<any>(r => setTimeout(() => r(null), 1500))]));
+    const cur = await currentFilePath();
     if (cur && RECENT_EXT.test(cur)) {
       out.push({path: cur, mtime: now + 1});
       await rememberOpened(opened, cur, now);
@@ -585,7 +594,7 @@ async function walkRecentFiles(): Promise<string[]> {
 export async function invalidateHotDirs(): Promise<void> {
   const dirs = new Set<string>();
   try {
-    const cur = unwrap<string>(await PluginCommAPI.getCurrentFilePath());
+    const cur = await currentFilePath();
     if (cur) dirs.add(parentDir(cur));
   } catch {
     /* launcher: no file open */

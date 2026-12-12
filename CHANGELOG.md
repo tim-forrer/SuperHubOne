@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 (12 December 2026)
+
+- **No more endless "loading…".** Opened over some notes or documents, SuperHubOne could stay on "loading…" for good, because it waited for the Supernote to say which file was open and sometimes no answer came. It now waits at most a second and a half, then carries on.
+
 ## 1.3.0 (12 December 2026)
 
 - **Covers.** Recent pages, the Bookshelf and Favourites can show each notebook's cover, the first page of a PDF and the cover of an EPUB, instead of a note's last page. Switch it on in settings, under For every look → **File previews** → **Cover**. A note with no cover still shows its last page. Written by [Tim Forrer](https://github.com/tim-forrer). Thank you, Tim!

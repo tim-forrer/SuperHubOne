@@ -30,7 +30,7 @@ import {leavePlugin} from './src/bubble';
 import {allTitles} from './src/notetoc';
 
 const SCALE: Record<string, number> = {S: 1, M: 1.18, L: 1.4, XL: 1.7};
-const SUPERHUBONE_VERSION = '1.3.0';
+const SUPERHUBONE_VERSION = '1.3.1';
 
 const {DashboardNative} = NativeModules;
 
